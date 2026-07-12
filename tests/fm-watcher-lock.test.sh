@@ -15,6 +15,38 @@ LIB="$ROOT/bin/fm-wake-lib.sh"
 
 TMP_ROOT=$(fm_test_tmproot fm-watcher-lock-tests)
 
+# LOCK_CONTENDER: the body every lock-race contender runs.
+# $1 lib  $2 lockdir  $3 wins-file  $4 attempted-dir  $5 contender-count
+#
+# The winner must hold the lock until EVERY contender has had its attempt,
+# otherwise the race is against process-spawn speed rather than against the lock:
+# a winner that exits early leaves a dead-pid lock, and a contender that only
+# starts afterwards then reclaims it entirely correctly - scoring a second "winner"
+# that is right behavior but a failed assertion. A fixed sleep cannot bound that,
+# because spawn cost varies hugely by host (40 bash spawns: tens of ms on Linux,
+# ~0.5s+ on Windows/MSYS). So each contender marks that it has attempted, and the
+# winner waits on that barrier instead of on a clock - deterministic everywhere,
+# and it does not pay a fixed sleep on a fast host.
+# shellcheck disable=SC2016  # $1..$5 are the contender shell's OWN positional
+# args, bound when this body is passed to `bash -c`; expanding them here is exactly
+# what must not happen.
+LOCK_CONTENDER='
+  . "$1"
+  won=0
+  if fm_lock_try_acquire "$2"; then
+    won=1
+    printf "%s\n" "${BASHPID:-$$}" >> "$3"
+  fi
+  : > "$4/${BASHPID:-$$}"
+  if [ "$won" -eq 1 ]; then
+    i=0
+    while [ "$(find "$4" -type f | wc -l)" -lt "$5" ] && [ "$i" -lt 300 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+  fi
+'
+
 
 test_singleton_start() {
   local dir state fakebin out1 out2 pid1 pid2 live i
@@ -155,24 +187,18 @@ test_guard_warnings() {
 }
 
 test_lock_single_winner_under_concurrency() {
-  local dir state lockdir marker i pids pid wins
+  local dir state lockdir marker done_dir i pids pid wins
   dir=$(make_case lock-concurrency)
   state="$dir/state"
   lockdir="$state/.contend.lock"
   marker="$dir/wins"
+  done_dir="$dir/attempted"
+  mkdir -p "$done_dir"
   : > "$marker"
   pids=
   i=1
   while [ "$i" -le 40 ]; do
-    FM_STATE_OVERRIDE="$state" bash -c '
-      . "$1"
-      if fm_lock_try_acquire "$2"; then
-        printf "%s\n" "$$" >> "$3"
-        # Stay alive so the held lock names a live pid for the whole window;
-        # otherwise a late contender could legitimately reclaim a dead-pid lock.
-        sleep 1
-      fi
-    ' _ "$LIB" "$lockdir" "$marker" &
+    FM_STATE_OVERRIDE="$state" bash -c "$LOCK_CONTENDER" _ "$LIB" "$lockdir" "$marker" "$done_dir" 40 &
     pids="$pids $!"
     i=$((i + 1))
   done
@@ -204,11 +230,13 @@ test_lock_steals_dead_pid_lock() {
 }
 
 test_lock_stale_steal_single_winner_under_concurrency() {
-  local dir state lockdir dead marker i pids pid wins
+  local dir state lockdir dead marker done_dir i pids pid wins
   dir=$(make_case lock-stale-concurrency)
   state="$dir/state"
   lockdir="$state/.contend.lock"
   marker="$dir/wins"
+  done_dir="$dir/attempted"
+  mkdir -p "$done_dir"
   dead=$(dead_pid)
   mkdir "$lockdir"
   printf '%s\n' "$dead" > "$lockdir/pid"
@@ -216,13 +244,7 @@ test_lock_stale_steal_single_winner_under_concurrency() {
   pids=
   i=1
   while [ "$i" -le 40 ]; do
-    FM_STATE_OVERRIDE="$state" bash -c '
-      . "$1"
-      if fm_lock_try_acquire "$2"; then
-        printf "%s\n" "${BASHPID:-$$}" >> "$3"
-        sleep 1
-      fi
-    ' _ "$LIB" "$lockdir" "$marker" &
+    FM_STATE_OVERRIDE="$state" bash -c "$LOCK_CONTENDER" _ "$LIB" "$lockdir" "$marker" "$done_dir" 40 &
     pids="$pids $!"
     i=$((i + 1))
   done
@@ -328,16 +350,22 @@ test_lock_late_claim_loses_after_recreate() {
   dir=$(make_case lock-late-claim)
   state="$dir/state"
   lockdir="$state/.contend.lock"
+  # Seed an aged, pid-less lock held under owner1 - the mid-acquire shape a
+  # crashed acquirer leaves behind. The lock is a directory whose `owner` file
+  # carries the ownership token (it was a symlink-to-ownerdir before the lock moved
+  # to mkdir; the property under test - a paused claimant cannot claim a lock that
+  # was stolen and recreated underneath it - is unchanged).
   out=$(FM_LOCK_STALE_AFTER=0 FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     owner1=$(fm_lock_owner_dir "$2") || exit 20
-    ln -s "$owner1" "$2" || exit 21
-    touch -h -t 200001010000 "$2" 2>/dev/null || sleep 2
+    mkdir "$2" || exit 21
+    printf "%s\n" "$owner1" > "$2/owner" || exit 21
+    touch -t 200001010000 "$2" 2>/dev/null || sleep 2
     if ! fm_lock_try_acquire "$2"; then exit 22; fi
     before=$(cat "$2/pid" 2>/dev/null || true)
     if fm_lock_claim "$2" "$owner1"; then late=won; else late=lost; fi
     after=$(cat "$2/pid" 2>/dev/null || true)
-    current_owner=$(readlink "$2" 2>/dev/null || true)
+    current_owner=$(cat "$2/owner" 2>/dev/null || true)
     printf "late=%s before=%s after=%s owner_changed=%s\n" "$late" "$before" "$after" "$([ "$current_owner" != "$owner1" ] && echo yes || echo no)"
   ' _ "$LIB" "$lockdir")
   case "$out" in
@@ -363,7 +391,8 @@ test_lock_paused_mid_acquire_claim_fails_during_steal() {
   out=$(FM_LOCK_STALE_AFTER=0 FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     owner=$(fm_lock_owner_dir "$2") || exit 20
-    ln -s "$owner" "$2" || exit 21
+    mkdir "$2" || exit 21
+    printf "%s\n" "$owner" > "$2/owner" || exit 21
     fm_lock_try_acquire "$2.steal" || exit 22
     steal_owner=${FM_LOCK_OWNER_DIR:-}
     if fm_lock_claim "$2" "$owner"; then late=won; else late=lost; fi
@@ -421,8 +450,38 @@ test_watch_restart_rejects_reused_pid() {
   pass "watch restart refuses to signal a reused pid"
 }
 
+# can_ignore_sigterm: can a process on this host survive `kill -TERM` at all?
+#
+# POSIX: yes - a SIGTERM handler that does nothing keeps the process alive.
+# Windows: NO. There are no real signals; MSYS `kill` resolves to TerminateProcess
+# for a native process, which is unblockable, so a SIGTERM handler is never even
+# reached. The restart-only `healthy` status exists solely for a watcher that
+# REFUSES to die on TERM, so on Windows that whole branch is unreachable - TERM
+# always succeeds and the arm always genuinely restarts. Probing the capability
+# rather than the OS name keeps this honest: it re-enables itself automatically on
+# any host where a process can in fact ignore TERM.
+can_ignore_sigterm() {
+  local p
+  node -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000)' &
+  p=$!
+  sleep 1
+  kill -TERM "$p" 2>/dev/null || true
+  sleep 1
+  if kill -0 "$p" 2>/dev/null; then
+    kill -KILL "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+    return 0
+  fi
+  wait "$p" 2>/dev/null || true
+  return 1
+}
+
 test_watch_restart_reports_healthy_peer_without_attaching() {
   local dir state fakebin out peer identity armpid status
+  if ! can_ignore_sigterm; then
+    pass "restart healthy-peer path needs a TERM-resistant process; this host force-terminates on TERM (no real signals), skipping"
+    return
+  fi
   dir=$(make_case restart-healthy-peer)
   state="$dir/state"
   fakebin="$dir/fakebin"

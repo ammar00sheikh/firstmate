@@ -1,5 +1,36 @@
 #!/usr/bin/env bash
 # Shared durable wake queue and portable lock helpers.
+#
+# The singleton lock is a DIRECTORY, published with mkdir. mkdir is the one
+# create-or-fail primitive that is atomic on every filesystem firstmate runs on,
+# POSIX and Windows alike.
+#
+# It used to be published with `ln -s <ownerdir> <lockdir>`, which is atomic on
+# POSIX and carries the ownership token in the link target - elegant, but it does
+# not survive Windows. Under MSYS/Git Bash without Developer Mode, `ln -s`
+# SUCCEEDS (rc=0) while silently producing a directory copy rather than a symlink,
+# so `readlink` returns nothing, ownership can never be proven, and every acquire
+# fails - while leaving a live-looking lock on disk. The lock jams permanently and
+# the watcher, afk daemon, and wake queue never start. (MSYS=winsymlinks:nativestrict
+# would make ln -s honest, but it needs Developer Mode or admin and fails
+# "Operation not permitted" otherwise, so it cannot be relied on.)
+#
+# mkdir gives the same guarantee without the symlink: it fails if the target
+# exists, so exactly one racer wins. The ownership TOKEN that a symlink used to
+# carry in its target now lives in the `owner` file written into the lock
+# directory immediately after mkdir - still a unique mktemp -d path, so a late
+# claimant whose lock was recreated under it still loses (fm_lock_claim verifies
+# the token BEFORE writing its pid, which is what keeps it from clobbering the new
+# owner's).
+#
+# The mkdir publish is not atomic with the token/pid writes that follow it, which
+# opens a window where the lock exists but names no pid. That window was already
+# part of the contract: fm_lock_mid_acquire_is_fresh treats a pid-less lock as
+# held for a minimum grace, precisely so a mid-acquire lock is not stolen. The
+# directory shape is likewise not new - an externally seeded `mkdir lock; echo pid
+# > lock/pid` was ALREADY the canonical foreign-lock shape that fm_lock_release and
+# fm_lock_remove_path handled and that every test seeds. This change makes the
+# lock firstmate CREATES the same shape as the one it already had to READ.
 
 FM_WAKE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_WAKE_DEFAULT_ROOT="$(cd "$FM_WAKE_LIB_DIR/.." && pwd)"
@@ -10,6 +41,9 @@ FM_WAKE_QUEUE="${FM_WAKE_QUEUE:-$STATE/.wake-queue}"
 FM_WAKE_QUEUE_LOCK="${FM_WAKE_QUEUE_LOCK:-$STATE/.wake-queue.lock}"
 FM_LOCK_STALE_AFTER="${FM_LOCK_STALE_AFTER:-2}"
 mkdir -p "$STATE"
+
+# shellcheck source=bin/fm-ps-lib.sh
+. "$FM_WAKE_LIB_DIR/fm-ps-lib.sh"
 
 fm_current_pid() {
   printf '%s\n' "${BASHPID:-$$}"
@@ -23,17 +57,15 @@ fm_pid_alive() {
   kill -0 "$pid" 2>/dev/null
 }
 
-fm_pid_identity() {
-  local pid=$1 out
-  case "$pid" in
-    ''|*[!0-9]*) return 1 ;;
-  esac
-  # Pin LC_ALL=C so lstart's date format is locale-invariant: the identity is
-  # written under one locale but re-read under the machine's ambient locale, which
-  # would otherwise mismatch on a non-C locale (e.g. ko_KR) and reject a live watcher.
-  out=$(LC_ALL=C ps -p "$pid" -o lstart= -o command= 2>/dev/null) || return 1
-  [ -n "$out" ] || return 1
-  printf '%s\n' "$out" | sed 's/^[[:space:]]*//'
+# fm_pid_identity: start-time-pinned process identity, the PID-REUSE guard for the
+# watcher lock. Delegates to fm_ps_identity (bin/fm-ps-lib.sh), the single owner of
+# every process-inspection fact - `ps -o` does not exist on MSYS/Git Bash, so the
+# old inline `ps -p "$pid" -o lstart= -o command=` hard-failed there and took the
+# whole singleton lock with it. The locale-invariance contract is unchanged and is
+# now pinned inside that library (LC_ALL=C on POSIX; an ISO-8601 CreationDate on
+# Windows).
+fm_pid_identity() {  # <pid>
+  fm_ps_identity "$1"
 }
 
 fm_path_mtime() {
@@ -82,6 +114,7 @@ fm_watcher_healthy() {
 fm_lock_clean_known_files() {
   local lockdir=$1
   rm -f \
+    "$lockdir/owner" \
     "$lockdir/pid" \
     "$lockdir/fm-home" \
     "$lockdir/pid-identity" \
@@ -103,27 +136,26 @@ fm_lock_owner_dir() {
   mktemp -d "${lock_abs}.owner.XXXXXX" 2>/dev/null
 }
 
-fm_lock_prepare_owner() {
-  local ownerdir=$1 mypid back
-  mypid=${BASHPID:-$$}
-  printf '%s\n' "$mypid" > "$ownerdir/pid" 2>/dev/null || return 1
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
-  [ "$back" = "$mypid" ]
-}
-
-fm_lock_link_owner() {
+# fm_lock_link_owner: the ownership TOKEN recorded in <lockdir>, or failure when
+# there is none. A lock created by fm_lock_try_create always has one; a lock seeded
+# externally as a bare `mkdir lock; echo pid > lock/pid` (the canonical foreign-lock
+# shape) legitimately has none, and callers treat that absence as "no token owner",
+# not as an error.
+fm_lock_link_owner() {  # <lockdir>
   local lockdir=$1 owner
-  owner=$(readlink "$lockdir" 2>/dev/null) || return 1
+  owner=$(cat "$lockdir/owner" 2>/dev/null) || return 1
   [ -n "$owner" ] || return 1
-  case "$owner" in
-    /*) printf '%s\n' "$owner" ;;
-    *) printf '%s/%s\n' "$(dirname "$lockdir")" "$owner" ;;
-  esac
+  printf '%s\n' "$owner"
 }
 
-fm_lock_points_to_owner() {
+# fm_lock_points_to_owner: is <lockdir> still held under exactly the token
+# <ownerdir>? The token is a unique mktemp -d path, so this is what distinguishes
+# "the lock I created" from "a lock that was destroyed and recreated by someone
+# else while I was paused" - a bare pid comparison cannot tell those apart.
+fm_lock_points_to_owner() {  # <lockdir> <ownerdir>
   local lockdir=$1 ownerdir=$2 actual
-  actual=$(readlink "$lockdir" 2>/dev/null) || return 1
+  actual=$(cat "$lockdir/owner" 2>/dev/null) || return 1
+  [ -n "$actual" ] || return 1
   [ "$actual" = "$ownerdir" ]
 }
 
@@ -134,87 +166,95 @@ fm_lock_discard_owner() {
   rmdir "$ownerdir" 2>/dev/null || true
 }
 
-fm_lock_remove_stray_owner_link() {
-  local lockdir=$1 ownerdir=$2 stray
-  stray="$lockdir/$(basename "$ownerdir")"
-  if [ -L "$stray" ] && [ "$(readlink "$stray" 2>/dev/null || true)" = "$ownerdir" ]; then
-    rm -f "$stray" 2>/dev/null || true
-  fi
-}
-
 fm_lock_claim_blocked_by_steal() {
   local lockdir=$1 allowed_steal_owner=${2:-} steal
   steal="$lockdir.steal"
-  [ -e "$steal" ] || [ -L "$steal" ] || return 1
+  [ -e "$steal" ] || return 1
   if [ -n "$allowed_steal_owner" ] && fm_lock_points_to_owner "$steal" "$allowed_steal_owner"; then
     return 1
   fi
   return 0
 }
 
-fm_lock_claim() {
+# fm_lock_discard_lockdir: tear down a lock directory THIS caller still owns under
+# <ownerdir>, used on the abort paths below. Ownership is re-verified immediately
+# before removal so an abort can never delete a lock that someone else has since
+# taken over.
+fm_lock_discard_lockdir() {  # <lockdir> <ownerdir>
+  local lockdir=$1 ownerdir=$2
+  fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
+  fm_lock_clean_known_files "$lockdir"
+  rmdir "$lockdir" 2>/dev/null || true
+}
+
+# fm_lock_claim: record this process as the holder of <lockdir>, which it must
+# already own under the token <ownerdir>.
+#
+# ORDERING IS LOAD-BEARING. The token is verified BEFORE the pid is written. Under
+# the old symlink lock the pid lived in the caller's own private ownerdir, so
+# writing it first was harmless; now it lives inside the shared lock directory, so
+# a late claimant that wrote first would clobber the pid of whoever legitimately
+# recreated the lock underneath it. Verifying first is what preserves the invariant
+# that a late claimant loses AND leaves the new owner's pid untouched.
+fm_lock_claim() {  # <lockdir> <ownerdir> [allowed-steal-owner]
   local lockdir=$1 ownerdir=$2 allowed_steal_owner=${3:-} mypid back
   mypid=${BASHPID:-$$}
-  if ! { printf '%s\n' "$mypid" > "$ownerdir/pid"; } 2>/dev/null; then
-    fm_lock_discard_owner "$ownerdir"
-    return 1
-  fi
-  back=$(cat "$ownerdir/pid" 2>/dev/null || true)
-  if [ "$back" != "$mypid" ]; then
-    fm_lock_discard_owner "$ownerdir"
-    return 1
-  fi
   if ! fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
   if fm_lock_claim_blocked_by_steal "$lockdir" "$allowed_steal_owner"; then
-    if fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
-      rm -f "$lockdir" 2>/dev/null || true
-    fi
+    fm_lock_discard_lockdir "$lockdir" "$ownerdir"
+    fm_lock_discard_owner "$ownerdir"
+    return 1
+  fi
+  if ! { printf '%s\n' "$mypid" > "$lockdir/pid"; } 2>/dev/null; then
+    fm_lock_discard_lockdir "$lockdir" "$ownerdir"
+    fm_lock_discard_owner "$ownerdir"
+    return 1
+  fi
+  back=$(cat "$lockdir/pid" 2>/dev/null || true)
+  if [ "$back" != "$mypid" ]; then
+    fm_lock_discard_lockdir "$lockdir" "$ownerdir"
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
   return 0
 }
 
-fm_lock_try_create() {
+# fm_lock_try_create: publish <lockdir> with mkdir - the atomic create-or-fail gate
+# that decides the single winner - then write the ownership token and claim it.
+# mkdir failing IS the existence check, and unlike the `[ -e ] || [ -L ]` pre-check
+# the symlink version needed, it cannot race.
+fm_lock_try_create() {  # <lockdir> [allowed-steal-owner]
   local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
   FM_LOCK_OWNER_DIR=
   ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
-  if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
+  if ! mkdir "$lockdir" 2>/dev/null; then
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  if ! fm_lock_prepare_owner "$ownerdir"; then
+  if ! { printf '%s\n' "$ownerdir" > "$lockdir/owner"; } 2>/dev/null; then
+    rmdir "$lockdir" 2>/dev/null || true
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  if ln -s "$ownerdir" "$lockdir" 2>/dev/null && fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
-    if fm_lock_claim "$lockdir" "$ownerdir" "$allowed_steal_owner"; then
-      FM_LOCK_OWNER_DIR=$ownerdir
-      return 0
-    fi
-    if fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
-      rm -f "$lockdir" 2>/dev/null || true
-    fi
-  else
-    fm_lock_remove_stray_owner_link "$lockdir" "$ownerdir"
+  # fm_lock_claim owns every cleanup path from here (both the lockdir and the
+  # ownerdir) on failure.
+  if fm_lock_claim "$lockdir" "$ownerdir" "$allowed_steal_owner"; then
+    FM_LOCK_OWNER_DIR=$ownerdir
+    return 0
   fi
-  fm_lock_discard_owner "$ownerdir"
   return 1
 }
 
 fm_lock_remove_path() {
   local lockdir=$1 ownerdir
-  if [ -L "$lockdir" ]; then
-    ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
-    rm -f "$lockdir" 2>/dev/null || return 1
-    [ -n "$ownerdir" ] && fm_lock_discard_owner "$ownerdir"
-    return 0
-  fi
+  ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
   fm_lock_clean_known_files "$lockdir"
-  rmdir "$lockdir" 2>/dev/null
+  rmdir "$lockdir" 2>/dev/null || return 1
+  [ -n "$ownerdir" ] && fm_lock_discard_owner "$ownerdir"
+  return 0
 }
 
 fm_lock_mid_acquire_is_fresh() {
@@ -234,8 +274,9 @@ fm_lock_recheck_stale_owner() {
   local lockdir=$1 expected_owner=$2 expected_pid=$3 actual_pid
   if [ -n "$expected_owner" ]; then
     fm_lock_points_to_owner "$lockdir" "$expected_owner" || return 1
-  elif [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
-    [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 1
+  elif [ -e "$lockdir" ]; then
+    # A token-less lock (externally seeded) must still be a plain directory.
+    [ -d "$lockdir" ] || return 1
   fi
   actual_pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   [ "$actual_pid" = "$expected_pid" ] || return 1
@@ -295,10 +336,7 @@ fm_lock_try_acquire() {
     return 1
   fi
 
-  primary_owner=
-  if [ -L "$lockdir" ]; then
-    primary_owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
-  fi
+  primary_owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
   cur=$(cat "$lockdir/pid" 2>/dev/null || true)
   if ! fm_lock_recheck_stale_owner "$lockdir" "$primary_owner" "$cur"; then
     fm_lock_release "$steal"
@@ -328,23 +366,19 @@ fm_lock_acquire_wait() {
   done
 }
 
+# fm_lock_release: drop <lockdir>, but ONLY if this process is still the recorded
+# holder - a lock that has already been taken over by someone else must survive an
+# late/duplicate release from its previous owner untouched.
 fm_lock_release() {
   local lockdir=$1 pid current ownerdir
   current=${BASHPID:-$$}
-  if [ -L "$lockdir" ]; then
-    ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
-    [ -n "$ownerdir" ] || return 0
-    pid=$(cat "$ownerdir/pid" 2>/dev/null || true)
-    [ "$pid" = "$current" ] || return 0
-    fm_lock_points_to_owner "$lockdir" "$ownerdir" || return 0
-    rm -f "$lockdir" 2>/dev/null || return 0
-    fm_lock_discard_owner "$ownerdir"
-    return 0
-  fi
+  ownerdir=$(fm_lock_link_owner "$lockdir" 2>/dev/null || true)
   pid=$(cat "$lockdir/pid" 2>/dev/null || true)
   [ "$pid" = "$current" ] || return 0
   fm_lock_clean_known_files "$lockdir"
   rmdir "$lockdir" 2>/dev/null || true
+  [ -n "$ownerdir" ] && fm_lock_discard_owner "$ownerdir"
+  return 0
 }
 
 fm_wake_clean_field() {

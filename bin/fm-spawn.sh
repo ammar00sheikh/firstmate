@@ -700,6 +700,20 @@ case "$BACKEND" in
     WID=$(fm_backend_tmux_create_task "$SES" "$W" "$PROJ_ABS") || exit 1
     WT_TARGET="$WID"
     ;;
+  psmux)
+    # Same shape as tmux (session + window-per-task, stable window id as the
+    # rename-proof handle), because psmux speaks tmux's CLI. Two differences are
+    # absorbed inside the adapter rather than here: the window id is READ BACK
+    # after creation (psmux's `new-window -P -F` exits 0 and prints nothing), and
+    # the new pane - which psmux always starts as PowerShell - is bootstrapped into
+    # Git Bash before it is returned, so every POSIX command fm-spawn.sh sends
+    # below (`treehouse get`, the GOTMPDIR export, the harness launch line) lands in
+    # a shell that can actually run it. See docs/psmux-backend.md.
+    SES=$(fm_backend_psmux_container_ensure)
+    T="$SES:$W"
+    WID=$(fm_backend_psmux_create_task "$SES" "$W" "$PROJ_ABS") || exit 1
+    WT_TARGET="$WID"
+    ;;
   herdr)
     # fm_backend_herdr_workspace_label resolves the target workspace from
     # FM_HOME. For every KIND except secondmate, this process's own FM_HOME is
@@ -796,6 +810,7 @@ esac
 spawn_send_text_line() {  # <target> <text>
   case "$BACKEND" in
     tmux) fm_backend_tmux_send_text_line "$1" "$2" ;;
+    psmux) fm_backend_psmux_send_text_line "$1" "$2" ;;
     herdr) fm_backend_herdr_send_text_line "$1" "$2" ;;
     zellij) fm_backend_zellij_send_text_line "$1" "$2" "$W" ;;
     orca) fm_backend_orca_send_text_line "$1" "$2" ;;
@@ -805,6 +820,7 @@ spawn_send_text_line() {  # <target> <text>
 spawn_current_path() {  # <target>
   case "$BACKEND" in
     tmux) fm_backend_tmux_current_path "$1" ;;
+    psmux) fm_backend_psmux_current_path "$1" ;;
     herdr) fm_backend_herdr_current_path "$1" ;;
     zellij) fm_backend_zellij_current_path "$1" "$W" ;;
     cmux) fm_backend_cmux_current_path "$1" "$W" ;;
@@ -813,6 +829,7 @@ spawn_current_path() {  # <target>
 spawn_send_literal() {  # <target> <text>
   case "$BACKEND" in
     tmux) fm_backend_tmux_send_literal "$1" "$2" ;;
+    psmux) fm_backend_psmux_send_literal "$1" "$2" ;;
     herdr) fm_backend_herdr_send_literal "$1" "$2" ;;
     zellij) fm_backend_zellij_send_literal "$1" "$2" "$W" ;;
     orca) fm_backend_orca_send_literal "$1" "$2" ;;
@@ -822,6 +839,7 @@ spawn_send_literal() {  # <target> <text>
 spawn_send_key() {  # <target> <key>
   case "$BACKEND" in
     tmux) fm_backend_tmux_send_key "$1" "$2" ;;
+    psmux) fm_backend_psmux_send_key "$1" "$2" ;;
     herdr) fm_backend_herdr_send_key "$1" "$2" ;;
     zellij) fm_backend_zellij_send_key "$1" "$2" "$W" ;;
     orca) fm_backend_orca_send_key "$1" "$2" ;;

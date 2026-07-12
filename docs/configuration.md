@@ -206,6 +206,9 @@ Secondmate homes inherit this file from the primary, so a secondmate's own crewm
 ## Toolchain
 
 On session start the first mate detects what its required toolchain is missing or too old (tmux, node, git, gh with GitHub auth via `gh auth login`, treehouse with durable lease support, no-mistakes v1.31.2 or newer, gh-axi, chrome-devtools-axi, lavish-axi, compatible tasks-axi per "Backlog backend" above, and quota-axi), lists it with the exact install commands, and installs only after you say go.
+On Windows the required multiplexer is `psmux`, not tmux (tmux does not run natively there); see [psmux-backend.md](psmux-backend.md).
+The install commands differ on Windows too: there is no brew, and the treehouse and no-mistakes installers hard-refuse Windows in their `uname` case even though both projects publish working `windows-amd64` release archives - so bootstrap points at the release asset directly rather than at a shell installer that would exit before downloading it.
+When `data/projects.md` registers a Flutter project, bootstrap also requires `flutter-axi` (`npm install -g flutter-axi && flutter-axi setup hooks`), the Flutter counterpart of chrome-devtools-axi: widget-tree snapshots, driver interaction, and native device control. It is conditional in the same way `jq` is conditional on `config/crew-dispatch.json` existing.
 This section is the single owner of that universal toolchain list; backend guides' prerequisites point here and add only their backend-specific tools.
 In that list, treehouse pools clean task worktrees, no-mistakes runs the validation pipeline, gh-axi, chrome-devtools-axi, and lavish-axi cover GitHub, browser, and rich-review operations, and tasks-axi plus quota-axi back backlog mutations and quota-balanced dispatch.
 When bootstrap resolves `backend=orca` from `FM_BACKEND` or `config/backend`, it requires `orca`, keeps the universal `node` requirement, and skips `tmux` and `treehouse`.

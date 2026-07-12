@@ -309,22 +309,65 @@ secondmate_liveness_sweep() {
   return 0
 }
 
+# fm_is_windows: Git Bash / MSYS2 / Cygwin. The install hints differ there for
+# every non-npm tool: there is no brew, and BOTH Go installers below (treehouse,
+# no-mistakes) hard-refuse Windows in their `uname` case (`darwin|linux)`) even
+# though both projects DO publish working windows-amd64 release archives. The
+# installer is the gap, not the tool - so on Windows we point at the release asset
+# directly rather than at a shell installer that will exit before downloading it.
+fm_is_windows() {
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+  esac
+  return 1
+}
+
 install_cmd() {
+  if fm_is_windows; then
+    case "$1" in
+      psmux) echo "choco install psmux" ;;
+      node|git|gh|curl|jq) echo "choco install $1" ;;
+      treehouse) echo "download the windows-amd64.zip from https://github.com/kunchenguid/treehouse/releases/latest and put treehouse.exe on PATH  # its install.sh refuses Windows" ;;
+      no-mistakes) echo "download the windows-amd64.zip from https://github.com/kunchenguid/no-mistakes/releases/latest and put no-mistakes.exe on PATH  # its install.sh refuses Windows" ;;
+      gh-axi|chrome-devtools-axi|lavish-axi|flutter-axi) echo "npm install -g $1 && $1 setup hooks" ;;
+      tasks-axi|quota-axi) echo "npm install -g $1" ;;
+      *) return 1 ;;
+    esac
+    return 0
+  fi
   case "$1" in
     tmux|node|git|gh|curl|jq|orca) echo "brew install $1  # or the platform's package manager" ;;
     treehouse) echo "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh" ;;
     no-mistakes) echo "curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh" ;;
-    gh-axi|chrome-devtools-axi|lavish-axi) echo "npm install -g $1 && $1 setup hooks" ;;
+    gh-axi|chrome-devtools-axi|lavish-axi|flutter-axi) echo "npm install -g $1 && $1 setup hooks" ;;
     tasks-axi|quota-axi) echo "npm install -g $1" ;;
     *) return 1 ;;
   esac
 }
 
+# flutter-axi is required only for a fleet that actually ships Flutter, mirroring
+# how jq is required only when config/crew-dispatch.json exists: a project registry
+# naming a Flutter project is what pulls it in. It is the Flutter sibling of
+# chrome-devtools-axi (app automation: widget-tree snapshots, driver interaction,
+# device control), so crewmates reach for it exactly where they reach for
+# chrome-devtools-axi on the web.
+fm_fleet_has_flutter() {
+  local projects="$FM_HOME/data/projects.md"
+  [ -f "$projects" ] || return 1
+  grep -qiE '(^|[^[:alnum:]_-])flutter([^[:alnum:]_-]|$)' "$projects" 2>/dev/null
+}
+
 BACKEND=$(fm_backend_name)
 case "$BACKEND" in
   orca) TOOLS="orca node git gh no-mistakes gh-axi chrome-devtools-axi lavish-axi tasks-axi quota-axi" ;;
+  # psmux replaces tmux one-for-one: it is the session provider, treehouse still
+  # provides the worktrees (psmux is session-provider-only, like herdr/zellij).
+  psmux) TOOLS="psmux node git gh treehouse no-mistakes gh-axi chrome-devtools-axi lavish-axi tasks-axi quota-axi" ;;
   *) TOOLS="tmux node git gh treehouse no-mistakes gh-axi chrome-devtools-axi lavish-axi tasks-axi quota-axi" ;;
 esac
+if fm_fleet_has_flutter; then
+  TOOLS="$TOOLS flutter-axi"
+fi
 NO_MISTAKES_MIN_MAJOR=1
 NO_MISTAKES_MIN_MINOR=31
 NO_MISTAKES_MIN_PATCH=2

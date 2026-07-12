@@ -27,6 +27,9 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
+# shellcheck source=bin/fm-ps-lib.sh
+. "$SCRIPT_DIR/fm-ps-lib.sh"
+
 detect_own() {
   # Layer 1: environment markers for verified harnesses.
   [ "${CLAUDECODE:-}" = "1" ] && { echo claude; return; }
@@ -35,11 +38,17 @@ detect_own() {
   # It does NOT set CLAUDECODE despite being Claude-Code-compatible, so this marker
   # is unambiguous when firstmate runs natively on grok.
   [ "${GROK_AGENT:-}" = "1" ] && { echo grok; return; }
-  # Layer 2: walk the parent chain and match the command name.
-  local pid=$$ comm args
-  for _ in 1 2 3 4 5 6 7 8; do
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
-    case "$(basename "$comm")" in
+  # Layer 2: walk the parent chain and match the command name. The walk itself is
+  # owned by bin/fm-ps-lib.sh (fm_ps_ancestry): it was spelled inline here with
+  # `ps -o comm=/-o args=/-o ppid=`, which MSYS/Git Bash does not implement, and on
+  # Windows an MSYS-side walk could never reach the harness anyway - it is a native
+  # process, so a bash it spawned reports PPID=1 and the chain dead-ends at once.
+  # fm_ps_ancestry crosses into the native process table there and already strips
+  # any `.exe`, so these patterns match unchanged on both platforms.
+  local pid comm args
+  while IFS="$(printf '\t')" read -r pid comm args; do
+    [ -n "$pid" ] || continue
+    case "$comm" in
       *claude*) echo claude; return ;;
       *codex*) echo codex; return ;;
       *opencode*) echo opencode; return ;;
@@ -47,7 +56,6 @@ detect_own() {
       pi) echo pi; return ;;
       node*|python*)
         # Bare interpreter: match the harness name in its script path.
-        args=$(ps -o args= -p "$pid" 2>/dev/null)
         case "$args" in
           *claude*) echo claude; return ;;
           *codex*) echo codex; return ;;
@@ -56,11 +64,9 @@ detect_own() {
           *" pi "*|*/pi) echo pi; return ;;
         esac ;;
     esac
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-    if [ -z "$pid" ] || [ "$pid" -le 1 ]; then
-      break
-    fi
-  done
+  done <<EOF
+$(fm_ps_ancestry)
+EOF
   echo unknown
 }
 

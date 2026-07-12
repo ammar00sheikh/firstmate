@@ -14,32 +14,26 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 LOCK="$STATE/.lock"
 mkdir -p "$STATE"
 
+# shellcheck source=bin/fm-ps-lib.sh
+. "$SCRIPT_DIR/fm-ps-lib.sh"
+
 # Known harness command names; extend when a new adapter is verified.
 HARNESS_RE='claude|codex|opencode|grok|^pi$'
 
+# The ancestry walk and its liveness check are owned by bin/fm-ps-lib.sh. They used
+# to be spelled inline here with `ps -o comm=/-o args=/-o ppid=`, which MSYS/Git
+# Bash does not implement at all ("unknown option -- o") - so this script's
+# "cannot locate harness process in ancestry" hard-exit fired on every Windows
+# session start, taking fm-session-start.sh with it. See that library's PID DOMAINS
+# note for why the harness pid it returns is a NATIVE pid on Windows (the harness
+# is not in the MSYS process table) and must never be used as a signal target - it
+# is not one here: it is only recorded and liveness-checked.
 harness_pid() {
-  local pid=$$ comm args
-  for _ in 1 2 3 4 5 6 7 8; do
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
-    args=$(ps -o args= -p "$pid" 2>/dev/null)
-    if printf '%s' "$(basename "$comm")" | grep -qE "$HARNESS_RE"; then
-      echo "$pid"; return 0
-    fi
-    # Bare interpreter (e.g. node): match the harness name in its script path.
-    case "$comm" in
-      *node*|*python*) printf '%s' "$args" | grep -qE "$HARNESS_RE" && { echo "$pid"; return 0; } ;;
-    esac
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-    [ -n "$pid" ] && [ "$pid" -gt 1 ] || return 1
-  done
-  return 1
+  fm_ps_harness_pid "$HARNESS_RE"
 }
 
 holder_alive() {  # true if $1 is a live process that looks like a harness
-  local pid=$1 comm
-  kill -0 "$pid" 2>/dev/null || return 1
-  comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
-  printf '%s' "$(basename "$comm") $(ps -o args= -p "$pid" 2>/dev/null)" | grep -qE "$HARNESS_RE"
+  fm_ps_harness_alive "$1" "$HARNESS_RE"
 }
 
 if [ "${1:-}" = "status" ]; then

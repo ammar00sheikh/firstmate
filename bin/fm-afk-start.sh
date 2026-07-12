@@ -60,7 +60,9 @@ daemon_pid_matches() {
     [ "$current" = "$identity" ]
     return
   fi
-  command=$(ps -p "$pid" -o command= 2>/dev/null || true)
+  # fm_ps_args, not `ps -p -o command=`: MSYS/Git Bash has no `-o` at all. This is
+  # the no-recorded-identity fallback, so it must still answer on every platform.
+  command=$(fm_ps_args "$pid" 2>/dev/null || true)
   case "$command" in
     *"$DAEMON"*|*"fm-supervise-daemon.sh"*) return 0 ;;
   esac

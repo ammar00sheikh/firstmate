@@ -338,15 +338,15 @@ test_hook_silent_in_crewmate_worktree() {
 }
 
 test_hook_silent_without_jq() {
-  local dir out status fakebin tool tool_path
+  local dir out status fakebin tool
   dir=$(make_primary_dir "$TMP_ROOT/hook-nojq")
   : > "$dir/state/task1.meta"
   fakebin=$(fm_fakebin "$TMP_ROOT/hook-nojq-fake")
   for tool in bash sh git cat printf date uname stat mkdir dirname; do
-    tool_path=$(command -v "$tool") || fail "test host must provide $tool"
-    ln -s "$tool_path" "$fakebin/$tool"
+    fm_link_tool "$fakebin" "$tool" || fail "test host must provide $tool"
   done
-  out=$(printf '{"stop_hook_active":false}' | PATH="$fakebin" bash "$dir/bin/fm-turnend-guard.sh" 2>&1)
+  rpath=$(fm_restricted_path "$fakebin" jq bash sh git cat printf date uname stat mkdir dirname)     || { pass "turnend-guard: cannot construct a jq-free PATH on this host (MSYS binaries are not relocatable), skipping"; return; }
+  out=$(printf '{"stop_hook_active":false}' | PATH="$rpath" bash "$dir/bin/fm-turnend-guard.sh" 2>&1)
   status=$?
   expect_code 0 "$status" "hook must fail open (exit 0) when jq is unavailable"
   [ -z "$out" ] || fail "hook produced output without jq: $out"
@@ -375,7 +375,7 @@ test_hook_runs_fast() {
 }
 
 test_grok_adapter_forces_one_resume_when_unhealthy() {
-  local dir fakebin log out status
+  local dir fakebin log out status rpath
   dir=$(make_primary_dir "$TMP_ROOT/grok-adapter-block")
   : > "$dir/state/task1.meta"
   fakebin=$(fm_fakebin "$TMP_ROOT/grok-adapter-fakebin")
@@ -406,7 +406,7 @@ EOF
 }
 
 test_grok_adapter_loop_guard_skips_resume() {
-  local dir fakebin log out status
+  local dir fakebin log out status rpath
   dir=$(make_primary_dir "$TMP_ROOT/grok-adapter-loop")
   : > "$dir/state/task1.meta"
   fakebin=$(fm_fakebin "$TMP_ROOT/grok-adapter-loop-fakebin")

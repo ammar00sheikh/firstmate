@@ -15,6 +15,20 @@
 # Usage: fm-ensure-agents-md.sh [repo-or-worktree-dir]
 set -eu
 
+# WINDOWS: `ln -s` under MSYS/Git Bash does NOT create a symlink by default. It
+# SUCCEEDS (rc=0) while silently writing a COPY, so CLAUDE.md would become a
+# duplicate of AGENTS.md that then drifts out of sync - the exact failure the
+# symlink exists to prevent, and a silent one: every `[ -L ]` check below would
+# simply see a regular file.
+#
+# winsymlinks:nativestrict makes ln -s create a real symlink or fail loudly. It
+# needs Windows Developer Mode (a user-level toggle, no admin); without it, ln -s
+# fails with "Operation not permitted" rather than quietly copying, which is the
+# honest outcome either way. Exported, so the `ln -s` calls below inherit it.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) export MSYS="${MSYS:+$MSYS }winsymlinks:nativestrict" ;;
+esac
+
 usage() {
   echo "usage: fm-ensure-agents-md.sh [repo-or-worktree-dir]" >&2
 }
@@ -46,6 +60,20 @@ When updating this file, preserve this bar for all agents and keep entries conci
 EOF
 }
 
+# file_has_cr: does <file> use CRLF line endings? The check must be BYTE-level.
+#
+# `grep -q $'\r$'` - the obvious spelling, and the one this used - NEVER matches on
+# MSYS/Git Bash, even in a genuine CRLF file: MSYS grep (and awk) treat CRLF as the
+# line terminator and strip the CR before the pattern ever sees it. The script then
+# concluded "this file is LF", appended LF-terminated lines into a CRLF file, and
+# silently corrupted its line endings - on Windows, where CRLF files are precisely
+# what one expects to meet.
+#
+# `tr -dc` has no line semantics at all, so it sees the raw bytes.
+file_has_cr() {  # <file>
+  [ -n "$(LC_ALL=C tr -dc '\r' < "$1" | head -c 1)" ]
+}
+
 write_maintenance_section_with_eol() {
   local eol=$1 line
   while IFS= read -r line; do
@@ -64,7 +92,7 @@ ensure_maintenance_section() {
     return 0
   fi
   local eol=$'\n' sep=''
-  if LC_ALL=C grep -q $'\r$' "$AGENTS"; then
+  if file_has_cr "$AGENTS"; then
     eol=$'\r\n'
   fi
   if [ -s "$AGENTS" ]; then

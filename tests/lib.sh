@@ -73,6 +73,15 @@ fm_test_tmproot() {
 # shadow real tools with stubs. fm_fake_exit0 drops trivial exit-0 stubs for the
 # named tools into a fakebin dir.
 
+# WINDOWS: fixtures that build symlinks (a symlinked project prefix, a CLAUDE.md ->
+# AGENTS.md link) get a silent COPY from `ln -s` under MSYS unless this is set - it
+# returns rc=0 and writes a regular file, so the fixture's own setup is wrong before
+# the assertion even runs. nativestrict makes ln -s either create a real symlink or
+# fail loudly. Needs Windows Developer Mode (a user toggle, no admin).
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) export MSYS="${MSYS:+$MSYS }winsymlinks:nativestrict" ;;
+esac
+
 # fm_test_base_path: the minimal REAL PATH a fixture keeps behind its fakebin, so
 # that only the tools a test deliberately stubs are faked and everything else is
 # genuinely resolved.
@@ -102,6 +111,62 @@ fm_test_base_path() {
       ;;
   esac
   printf '%s' "$base"
+}
+
+# fm_link_tool: expose the REAL <tool> inside <fakebin>, so a fixture can hand a
+# script a PATH containing only the tools it chose to allow. Returns non-zero
+# (linking nothing) when the tool is not installed, so callers can `|| continue`.
+#
+# WINDOWS: this is a NO-OP, and it has to be. An MSYS binary cannot be relocated at
+# all - bash.exe outside /usr/bin cannot find msys-2.0.dll, and a native symlink
+# whose target is a POSIX path is dangling from Windows' point of view - so a
+# fakebin of links to core tools is simply not executable there. Callers must build
+# the restricted PATH with fm_restricted_path instead, which restricts by DIRECTORY.
+fm_link_tool() {  # <fakebin> <tool>
+  local fakebin=$1 tool=$2 path
+  path=$(command -v "$tool" 2>/dev/null) || return 1
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+  esac
+  ln -s "$path" "$fakebin/$tool" 2>/dev/null || cp "$path" "$fakebin/$tool" 2>/dev/null || return 1
+  return 0
+}
+
+# fm_restricted_path: the PATH a fixture should use to run a script with ONLY the
+# named tools available - the way "what happens when node/jq is missing?" is tested.
+#
+# POSIX: the fakebin of symlinks IS the PATH; nothing else is reachable. Exact.
+# WINDOWS: MSYS binaries cannot be relocated (see fm_link_tool), so the PATH is
+#   built from the real DIRECTORIES of the allowed tools instead. That is coarser -
+#   anything else living in those directories is reachable too - so the caller names
+#   what must stay ABSENT and this asserts it, rather than quietly letting an
+#   excluded tool leak in and turn a fail-open test into a false pass.
+# Prints the PATH, or returns 1 when the exclusion cannot be honored on this host
+# (the caller should then skip, not pretend).
+fm_restricted_path() {  # <fakebin> <absent-tool[,absent-tool...]> <allowed-tool>...
+  local fakebin=$1 absent=$2 t p d dirs="" probe
+  shift 2
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) printf '%s' "$fakebin"; return 0 ;;
+  esac
+  for t in "$@"; do
+    p=$(command -v "$t" 2>/dev/null) || continue
+    d=$(dirname "$p")
+    case ":$dirs:" in
+      *":$d:"*) ;;
+      *) dirs="${dirs:+$dirs:}$d" ;;
+    esac
+  done
+  dirs="$fakebin${dirs:+:$dirs}"
+  # The exclusion must actually hold, or the test would silently prove nothing.
+  local IFS=,
+  for probe in $absent; do
+    if PATH="$dirs" command -v "$probe" >/dev/null 2>&1; then
+      return 1
+    fi
+  done
+  printf '%s' "$dirs"
 }
 
 fm_fakebin() {

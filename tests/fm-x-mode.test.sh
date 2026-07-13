@@ -439,13 +439,12 @@ test_bootstrap_activates_on_env_token() {
 }
 
 test_bootstrap_reports_missing_x_dependency() {
-  local home fakebin out tool tool_path
+  local home fakebin out tool
   home="$TMP_ROOT/boot-missing-x"; mkdir -p "$home"
   fakebin=$(fm_fakebin "$home")
   fm_fake_exit0 "$fakebin" tmux psmux node no-mistakes gh-axi chrome-devtools-axi lavish-axi curl
   for tool in dirname grep tail; do
-    tool_path=$(command -v "$tool") || fail "test host must provide $tool"
-    ln -s "$tool_path" "$fakebin/$tool"
+    fm_link_tool "$fakebin" "$tool" || fail "test host must provide $tool"
   done
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash

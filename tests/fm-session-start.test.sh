@@ -90,19 +90,17 @@ make_fake_ps_claude() {
   make_fake_ps_harness "$fakebin" claude
 }
 
+# Declare what this process tree LOOKS like, through fm-ps-lib.sh's own seam.
+#
+# This used to shadow `ps` on PATH. That mocked a CALL - and bin/fm-harness.sh and
+# bin/fm-lock.sh no longer make it. MSYS has no `ps -o` at all, so the ancestry walk
+# reads procfs and the native Win32 table instead, and the shadow simply never ran.
+# FM_PS_FAKE_TABLE mocks the FACT, so it holds however the fact is fetched. The `*` pid
+# means "every process in this tree", which is exactly the reach the ps shadow had.
 make_fake_ps_harness() {
   local fakebin=$1 harness=$2
-  cat > "$fakebin/ps" <<'SH'
-#!/usr/bin/env bash
-set -u
-harness=${FM_FAKE_HARNESS:-claude}
-case "$*" in
-  *"comm="*) printf '/usr/local/bin/%s\n' "$harness"; exit 0 ;;
-  *"args="*) printf '%s\n' "$harness"; exit 0 ;;
-esac
-exit 1
-SH
-  chmod +x "$fakebin/ps"
+  FM_PS_FAKE_TABLE=$(printf '*\t/usr/local/bin/%s\t%s' "$harness" "$harness")
+  export FM_PS_FAKE_TABLE
   printf '%s\n' "$harness" > "$fakebin/.harness-name"
 }
 
@@ -301,8 +299,17 @@ EOF
   holder_pid=$!
   printf '%s\n' "$holder_pid" > "$home/state/.lock"
 
+  # The lock holder must LOOK like a live harness, or fm-lock.sh reports the lock free
+  # and there is no refusal to test. That used to be arranged by shadowing `ps` on PATH
+  # - but bin/fm-lock.sh no longer shells out to `ps` at all (MSYS has no `ps -o`), so
+  # the shadow mocks a call that never happens. FM_PS_FAKE_TABLE is fm-ps-lib.sh's own
+  # seam: it declares the FACT (this pid is a claude process) rather than the CALL, so
+  # it holds however the fact is fetched.
   status=0
+  FM_PS_FAKE_TABLE=$(printf '%s\t%s\t%s' "$holder_pid" '/usr/local/bin/claude' 'claude')
+  export FM_PS_FAKE_TABLE
   out=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH") || status=$?
+  unset FM_PS_FAKE_TABLE
   kill "$holder_pid" 2>/dev/null || true
   wait "$holder_pid" 2>/dev/null || true
 

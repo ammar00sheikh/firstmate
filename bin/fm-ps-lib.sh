@@ -68,10 +68,16 @@ fm_ps_is_windows() {
 # explicit table mocks the FACT, so it holds however the fact is fetched.
 FM_PS_FAKE_TABLE="${FM_PS_FAKE_TABLE:-}"
 
+# A pid of `*` matches ANY process. That is not a shortcut: the `ps` shadow this seam
+# replaces answered for every pid it was asked about, so a fixture saying "this whole
+# process tree is pi" needs the same reach. An exact pid still wins over `*`.
 fm_ps_fake_field() {  # <pid> <field: 2=comm 3=args>
   [ -n "$FM_PS_FAKE_TABLE" ] || return 1
   printf '%s\n' "$FM_PS_FAKE_TABLE" \
-    | awk -F'\t' -v p="$1" -v f="$2" '$1 == p { print $f; found = 1; exit } END { exit !found }'
+    | awk -F'\t' -v p="$1" -v f="$2" '
+        $1 == p { print $f; found = 1; exit }
+        $1 == "*" && !star { star = $f }
+        END { if (!found) { if (star == "") exit 1; print star } }'
 }
 
 # --- Windows: the native Win32 process table --------------------------------
@@ -297,6 +303,16 @@ fm_ps_identity() {  # <pid>
 fm_ps_ancestry() {  # [start-pid] [max-hops]
   local pid=${1:-$$} max=${2:-16} hops=0 comm args ppid winpid top row TAB
   TAB=$(printf '\t')
+
+  # The test seam short-circuits the whole walk. A fixture that declares what this
+  # process tree LOOKS like (typically a `*` row: "everything here is pi") has said
+  # everything the walk exists to discover, and there is nothing left to climb - which
+  # is exactly what the `ps` shadow it replaces used to do.
+  if comm=$(fm_ps_fake_field "$pid" 2); then
+    args=$(fm_ps_fake_field "$pid" 3) || args=""
+    printf '%s\t%s\t%s\n' "$pid" "$(basename "$comm")" "$args"
+    return 0
+  fi
 
   if ! fm_ps_is_windows; then
     while [ "$hops" -lt "$max" ]; do

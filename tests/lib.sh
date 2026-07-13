@@ -114,7 +114,24 @@ fm_test_base_path() {
       # /c/Program Files/nodejs, jq wherever it was installed), so each one has to be
       # found rather than assumed. A test that wants a tool ABSENT builds its PATH
       # with fm_restricted_path instead, so widening this cannot weaken those.
-      for t in git curl node jq; do
+      # jq is handled separately, below: its real directory is typically a USER bin dir
+      # that also holds gh, treehouse and no-mistakes - tools whose ABSENCE several
+      # fixtures are specifically testing for - so putting that whole directory on the
+      # fixture PATH would smuggle them in and silence the very MISSING: report under
+      # test.
+      #
+      # powershell is here for the same reason git is: it is a REAL tool the product
+      # depends on. bin/fm-ps-lib.sh's harness-ancestry walk reads the native Win32
+      # process table through it (the MSYS table cannot see the harness at all), so
+      # without it fm-lock.sh cannot locate the harness and dies with "cannot locate
+      # harness process in ancestry" - which the fixture then reports as whatever
+      # behavior it was actually testing.
+      # node and curl are deliberately NOT here. Several fixtures test for their
+      # ABSENCE (bootstrap must report `MISSING: node`), and on a Linux CI host they
+      # are not in the minimal /usr/bin base either - so adding their directories
+      # would silence the very diagnostic under test. A fixture that genuinely needs
+      # them either fakes them or builds its PATH with fm_restricted_path.
+      for t in git powershell; do
         # type -P, NOT command -v: this file defines `jq` as a shell FUNCTION (the
         # CRLF wrapper above), and command -v would answer with the function name,
         # so dirname would yield "." and the real jq would never reach the PATH.
@@ -126,6 +143,17 @@ fm_test_base_path() {
           *) base="$base:$d" ;;
         esac
       done
+      # jq gets a PRIVATE directory rather than its own. Unlike an MSYS binary, jq is a
+      # native Windows executable and relocates cleanly, so one copy gives the fixtures
+      # jq without dragging in whatever else shares its user bin dir.
+      local jqbin jqdir
+      jqbin=$(type -P jq 2>/dev/null || true)
+      if [ -n "$jqbin" ]; then
+        jqdir="${TMPDIR:-/tmp}/fm-test-jq"
+        mkdir -p "$jqdir" 2>/dev/null || true
+        [ -s "$jqdir/jq.exe" ] || cp "$jqbin" "$jqdir/jq.exe" 2>/dev/null || true
+        [ -s "$jqdir/jq.exe" ] && base="$base:$jqdir"
+      fi
       ;;
   esac
   printf '%s' "$base"

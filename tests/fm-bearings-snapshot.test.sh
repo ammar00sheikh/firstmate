@@ -242,6 +242,18 @@ test_perl_fallback_bounds_github_call() {
   local home fakebin toolbin cmd json started elapsed
   home=$(make_home perl-timeout); write_fixture "$home"
   fakebin=$(make_fakebin "$home")
+  # This case deliberately builds a PATH WITHOUT `timeout`, to exercise the Perl
+  # fallback that bounds a stalled gh call. That cannot be constructed on Windows:
+  # an MSYS binary cannot be relocated (bash.exe outside /usr/bin cannot find
+  # msys-2.0.dll, so a toolbin of links is not executable at all), and `timeout`
+  # ships in /usr/bin ALONGSIDE every tool listed below - so any PATH carrying them
+  # necessarily carries timeout too. The Perl fallback is unreachable there.
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+      pass "stalled-gh Perl fallback needs a PATH with the core tools but without timeout; this host cannot build one (MSYS binaries are not relocatable, and timeout ships in /usr/bin alongside them), skipping"
+      return
+      ;;
+  esac
   toolbin="$home/toolbin"
   mkdir -p "$toolbin"
   for cmd in bash dirname basename jq date sed git grep tail cut tr head sort wc perl sleep cat find; do

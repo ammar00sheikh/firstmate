@@ -123,8 +123,19 @@ SH
   printf '%s\n' "$fb"
 }
 
-make_no_timeout_toolbin() {  # <dir> -> echoes toolbin path
+# Returns non-zero when a "PATH with the core tools but WITHOUT timeout" cannot be
+# built on this host, so the caller can skip rather than pretend.
+#
+# WINDOWS: it cannot. Two independent reasons, either one fatal: an MSYS binary
+# cannot be relocated (bash.exe outside /usr/bin cannot find msys-2.0.dll, so a
+# toolbin of links is not executable at all), and `timeout` ships in /usr/bin
+# ALONGSIDE bash/grep/sed - so any PATH carrying those necessarily carries timeout
+# too. The no-timeout fallback is unreachable on Windows: timeout always exists.
+make_no_timeout_toolbin() {  # <dir> -> echoes toolbin path, or returns 1
   local dir=$1 tb="$1/notimeoutbin" tool real
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) return 1 ;;
+  esac
   mkdir -p "$tb"
   for tool in bash git grep sed head cut tail dirname perl; do
     real=$(command -v "$tool" || true)
@@ -992,7 +1003,8 @@ printf '%s\n' "$*" >> "${FM_FAKE_NM_CALLS:-/dev/null}"
 while :; do :; done
 SH
   chmod +x "$d/fakebin/no-mistakes"
-  toolbin=$(make_no_timeout_toolbin "$d")
+  toolbin=$(make_no_timeout_toolbin "$d") \
+    || { pass "no-timeout fallback needs a PATH with the core tools but without timeout; this host cannot build one (MSYS binaries are not relocatable, and timeout ships in /usr/bin alongside them), skipping"; return; }
   fm_write_meta "$d/state/feat-timeout.meta" "window=fm:fm-feat-timeout" "worktree=$d/wt" "kind=ship"
   FM_FAKE_BUSY=1
   start=$SECONDS

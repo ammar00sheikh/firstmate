@@ -464,7 +464,16 @@ exit 0
 SH
   chmod +x "$fakebin/treehouse"
   printf 'FMX_PAIRING_TOKEN=tok-missing\n' > "$home/.env"
-  out=$(PATH="$fakebin" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
+  # A PATH of just the fakebin carries no `dirname`, so bootstrap cannot resolve its
+  # own SCRIPT_DIR and EVERY library source fails - including the ones that own
+  # install_cmd and the X-mode jq check, so nothing gets reported at all. (This
+  # survived before only because install_cmd happened to be spelled inline.)
+  # fm_restricted_path supplies the real tools while keeping jq - the thing under
+  # test - genuinely absent.
+  local rpath
+  rpath=$(fm_restricted_path "$fakebin" jq bash dirname grep tail sed cat git curl node) \
+    || { pass "missing-jq report needs a PATH with the core tools but without jq; this host cannot build one, skipping"; return; }
+  out=$(PATH="$rpath" FM_HOME="$home" FM_ROOT_OVERRIDE="$home" \
     "$BASH" "$ROOT/bin/fm-bootstrap.sh" 2>/dev/null)
   assert_contains "$out" "MISSING: jq" "bootstrap must report missing jq when X mode is opted in"
   assert_not_contains "$out" "FMX: X mode on" "bootstrap must not announce X mode when a dependency is missing"

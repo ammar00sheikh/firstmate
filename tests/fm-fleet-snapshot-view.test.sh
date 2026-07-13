@@ -12,6 +12,16 @@ TMP_ROOT=$(fm_test_tmproot fm-fleet-snapshot)
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
+# The multiplexer this fixture fakes. A task meta with no `backend=` means tmux, and
+# the tmux adapter refuses to load on Windows (there is no native tmux; the `tmux` on
+# PATH is psmux's alias for the same binary). A tmux-shaped fleet is therefore not
+# representable there, so the fixture fakes the PLATFORM's multiplexer and records it
+# in each meta explicitly.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) FM_TEST_MUX=psmux ;;
+  *) FM_TEST_MUX=tmux ;;
+esac
+
 make_fakebin() {  # <dir>
   local fb
   fb=$(fm_fakebin "$1")
@@ -19,7 +29,7 @@ make_fakebin() {  # <dir>
 #!/usr/bin/env bash
 exit 0
 SH
-  cat > "$fb/tmux" <<'SH'
+  cat > "$fb/$FM_TEST_MUX" <<'SH'
 #!/usr/bin/env bash
 set -u
 target=""
@@ -46,10 +56,22 @@ case "${1:-}" in
       *) printf 'all quiet\n> \n' ;;
     esac
     ;;
+  list-panes)
+    # The psmux adapter gates EVERY operation on a list-panes existence check, because
+    # psmux resolves a DEAD target to the ACTIVE window instead of failing. A fake that
+    # cannot answer it reports every live endpoint as gone, so nothing is ever probed.
+    # `list-panes -a -F` carries no -t, so the live set is reported from the windows the
+    # fixture actually recorded in its metas. tmux never asks, so this is inert there.
+    for _m in "${FM_HOME:-}"/state/*.meta; do
+      [ -e "$_m" ] || continue
+      _w=$(grep -m1 '^window=' "$_m" | cut -d= -f2-)
+      [ -n "$_w" ] && printf '%%1\t@1\t%s\n' "$_w"
+    done
+    ;;
 esac
 exit 0
 SH
-  chmod +x "$fb/no-mistakes" "$fb/tmux"
+  chmod +x "$fb/no-mistakes" "$fb/$FM_TEST_MUX"
   printf '%s\n' "$fb"
 }
 
@@ -78,6 +100,7 @@ EOF
   mkdir -p "$home/data/scout-task"
   printf '# Scout\n' > "$home/data/scout-task/report.md"
   fm_write_meta "$home/state/ship-task.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-ship-task" \
     "worktree=$home/projects/alpha-worktree" \
     "project=alpha" \
@@ -88,6 +111,7 @@ EOF
     "pr=https://github.com/kunchenguid/firstmate/pull/9"
   printf 'needs-decision: choose an API shape\n' > "$home/state/ship-task.status"
   fm_write_meta "$home/state/scout-task.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-scout-task" \
     "worktree=$home/projects/scout-worktree" \
     "project=alpha" \
@@ -97,6 +121,7 @@ EOF
     "yolo=off"
   printf 'done: report ready\n' > "$home/state/scout-task.status"
   fm_write_meta "$home/state/secondmate-task.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-secondmate-task" \
     "worktree=$home/secondmate-home" \
     "project=$home/secondmate-home" \
@@ -182,6 +207,7 @@ test_event_hints_follow_reconciled_current_state() {
     "$home/projects/stale-decision" \
     "$home/projects/stale-blocked"
   fm_write_meta "$home/state/active-decision.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-active-decision" \
     "worktree=$home/projects/active-decision" \
     "project=alpha" \
@@ -190,6 +216,7 @@ test_event_hints_follow_reconciled_current_state() {
     "mode=ship"
   printf 'needs-decision: choose an API shape\n' > "$home/state/active-decision.status"
   fm_write_meta "$home/state/active-blocked.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-active-blocked" \
     "worktree=$home/projects/active-blocked" \
     "project=alpha" \
@@ -198,6 +225,7 @@ test_event_hints_follow_reconciled_current_state() {
     "mode=ship"
   printf 'blocked: waiting on access\n' > "$home/state/active-blocked.status"
   fm_write_meta "$home/state/stale-decision.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-stale-decision-ship-task" \
     "worktree=$home/projects/stale-decision" \
     "project=alpha" \
@@ -206,6 +234,7 @@ test_event_hints_follow_reconciled_current_state() {
     "mode=ship"
   printf 'needs-decision: already answered\n' > "$home/state/stale-decision.status"
   fm_write_meta "$home/state/stale-blocked.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-stale-blocked-ship-task" \
     "worktree=$home/projects/stale-blocked" \
     "project=alpha" \
@@ -274,6 +303,7 @@ test_backlog_tasks_axi_forms_and_overrides() {
 EOF
   printf '# Bold Scout\n' > "$data/bold-task/report.md"
   fm_write_meta "$home/state/bold-task.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-bold-task" \
     "worktree=$projects/bold-worktree" \
     "project=alpha" \
@@ -351,7 +381,7 @@ EOF
       and .paths.report.present == true
   ' >/dev/null || fail "bold task did not join to override-backed backlog and report"
   view=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_DATA_OVERRIDE="$data" FM_PROJECTS_OVERRIDE="$projects" "$VIEW")
-  assert_contains "$view" "| bold-task | done / status-log | scout | alpha | tmux | present | $data/bold-task/report.md" \
+  assert_contains "$view" "| bold-task | done / status-log | scout | alpha | $FM_TEST_MUX | present | $data/bold-task/report.md" \
     "view should render bold in-flight row from snapshot"
   assert_contains "$view" "| blocked-reason | Blocked Reason | beta | ship | queued-comma - waits on queued-comma | - |" \
     "view should render blocked reason without title metadata"
@@ -368,7 +398,7 @@ test_view_renders_snapshot() {
   write_fixture "$home"
   fakebin=$(make_fakebin "$home")
   view=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
-  assert_contains "$view" "| ship-task | working / pane | ship | alpha | tmux | present | https://github.com/kunchenguid/firstmate/pull/9" \
+  assert_contains "$view" "| ship-task | working / pane | ship | alpha | $FM_TEST_MUX | present | https://github.com/kunchenguid/firstmate/pull/9" \
     "view should render ship row from snapshot"
   assert_contains "$view" "| queued-task | Queued Task | alpha | ship | ship-task | -" \
     "view should render queued backlog row"
@@ -376,7 +406,7 @@ test_view_renders_snapshot() {
     "view should render done backlog row"
   assert_contains "$view" "bin/fm-send.sh fm-secondmate-task" \
     "view should show secondmate send guidance"
-  assert_contains "$view" "| secondmate-task | working / status-log | secondmate | $home/secondmate-home | tmux | present / alive |" \
+  assert_contains "$view" "| secondmate-task | working / status-log | secondmate | $home/secondmate-home | $FM_TEST_MUX | present / alive |" \
     "view should show secondmate endpoint agent liveness"
   assert_not_contains "$view" "fm-peek.sh fm-secondmate-task" \
     "view must not tell firstmate to routinely peek secondmates"
@@ -387,6 +417,7 @@ test_view_renders_dead_secondmate_agent_status() {
   local home fakebin view
   home=$(make_home dead-secondmate)
   fm_write_meta "$home/state/dead-secondmate.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-dead-secondmate" \
     "project=$home/secondmate-home" \
     "harness=codex" \
@@ -397,9 +428,9 @@ test_view_renders_dead_secondmate_agent_status() {
   printf 'working: watching delegated scope\n' > "$home/state/dead-secondmate.status"
   fakebin=$(make_fakebin "$home")
   view=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$VIEW")
-  assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | tmux | present / dead |" \
+  assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | $FM_TEST_MUX | present / dead |" \
     "view should distinguish a present secondmate endpoint from a dead agent"
-  assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | tmux | present / dead | - | $home/secondmate-home (absent) |" \
+  assert_contains "$view" "| dead-secondmate | unknown / none | secondmate | $home/secondmate-home | $FM_TEST_MUX | present / dead | - | $home/secondmate-home (absent) |" \
     "view should show a recorded missing secondmate home path"
   pass "fleet view renders secondmate agent liveness"
 }
@@ -413,6 +444,7 @@ test_open_decision_survives_later_unrelated_event() {
   home=$(make_home masking)
   mkdir -p "$home/secondmate-home"
   fm_write_meta "$home/state/masked-decision.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-masked-decision" \
     "worktree=$home/secondmate-home" \
     "project=$home/secondmate-home" \
@@ -442,6 +474,7 @@ test_secondmate_open_decision_survives_live_endpoint() {
   home=$(make_home active-secondmate)
   mkdir -p "$home/secondmate-home"
   fm_write_meta "$home/state/active-secondmate.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-active-secondmate" \
     "worktree=$home/secondmate-home" \
     "project=$home/secondmate-home" \
@@ -469,6 +502,7 @@ test_open_decision_clears_on_keyed_resolution() {
   home=$(make_home resolution)
   mkdir -p "$home/secondmate-home"
   fm_write_meta "$home/state/resolved-decision.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-resolved-decision" \
     "worktree=$home/secondmate-home" \
     "project=$home/secondmate-home" \
@@ -503,6 +537,7 @@ test_completed_scout_report_is_pointer_not_pending() {
   home=$(make_home completed-scout)
   mkdir -p "$home/projects/scout-wt" "$home/data/lavish-103"
   fm_write_meta "$home/state/lavish-103.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-lavish-103" \
     "worktree=$home/projects/scout-wt" \
     "project=firstmate" \
@@ -534,6 +569,7 @@ test_parked_scout_decision_stays_pending() {
   home=$(make_home parked-scout)
   mkdir -p "$home/projects/scout-wt2"
   fm_write_meta "$home/state/parked-scout.meta" \
+    "backend=$FM_TEST_MUX" \
     "window=firstmate:fm-parked-scout" \
     "worktree=$home/projects/scout-wt2" \
     "project=firstmate" \

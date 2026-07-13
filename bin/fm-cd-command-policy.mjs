@@ -16,7 +16,7 @@
 // it inspects lexical command positions only.
 
 import { Lexer, splitProgram, commandPosition } from "./fm-arm-command-policy.mjs";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const REASONS = {
@@ -99,10 +99,20 @@ function decision(command) {
   return { decision: "allow" };
 }
 
+// --command-file: a literal newline cannot survive the Windows argv boundary, so a
+// line-continuation obfuscation would reach the classifier with its newline gone and
+// be silently allowed. Reading the command from a file preserves its bytes exactly.
 function parseArguments(argv) {
   const result = { command: "", commandSet: false };
   for (let i = 0; i < argv.length; i += 1) {
     const name = argv[i];
+    if (name === "--command-file") {
+      if (i + 1 >= argv.length) throw new Error("--command-file requires a value");
+      result.command = readFileSync(argv[i + 1], "utf8");
+      result.commandSet = true;
+      i += 1;
+      continue;
+    }
     if (name === "--command") {
       if (i + 1 >= argv.length) throw new Error("--command requires a value");
       result.command = argv[i + 1];

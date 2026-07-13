@@ -29,6 +29,10 @@ install_cd_scripts() {
   cp "$ROOT/bin/fm-cd-pretool-check.sh" "$dir/bin/fm-cd-pretool-check.sh"
   cp "$ROOT/bin/fm-cd-command-policy.mjs" "$dir/bin/fm-cd-command-policy.mjs"
   cp "$ROOT/bin/fm-arm-command-policy.mjs" "$dir/bin/fm-arm-command-policy.mjs"
+  # The hook sources fm-jq-lib.sh (the CRLF-safe jq wrapper), so this hand-listed
+  # bin/ subset must carry it - otherwise the copied hook dies on a missing source.
+  cp "$ROOT/bin/fm-jq-lib.sh" "$dir/bin/fm-jq-lib.sh"
+  cp "$ROOT/bin/fm-path-lib.sh" "$dir/bin/fm-path-lib.sh"
   chmod +x "$dir/bin/fm-cd-pretool-check.sh" "$dir/bin/fm-cd-command-policy.mjs"
 }
 
@@ -330,7 +334,7 @@ test_fail_open_missing_jq_on_stdin() {
 # --- prefilter fast path ----------------------------------------------------
 
 test_prefilter_skips_node_without_cd_substring() {
-  local dir fakebin marker tool out rc
+  local dir fakebin marker tool out rc rpath
   dir="$TMP_ROOT/prefilter"
   make_primary_fixture "$dir" >/dev/null
   fakebin=$(fm_fakebin "$TMP_ROOT/prefilter-fake")
@@ -346,7 +350,12 @@ EOF
   chmod +x "$fakebin/node"
   # No cd/pushd/popd substring: the prefilter must fast-allow before scoping or
   # the policy runtime is ever consulted.
-  out=$(PATH="$fakebin" "$dir/bin/fm-cd-pretool-check.sh" --command 'git status' 2>&1); rc=$?
+  # MSYS binaries cannot be relocated, so a PATH of just the fakebin has no bash at
+  # all and the hook dies with 127. fm_restricted_path keeps the fakebin FIRST (so the
+  # fake node still shadows the real one and the marker proves node was never invoked)
+  # and adds the real directories of the tools the hook genuinely needs.
+  rpath=$(fm_restricted_path "$fakebin" "" bash sh git dirname cat printf sed tr jq node)     || fail "could not build a restricted PATH"
+  out=$(PATH="$rpath" "$dir/bin/fm-cd-pretool-check.sh" --command 'git status' 2>&1); rc=$?
   expect_code 0 "$rc" "prefilter must fast-allow a command with no cd/pushd/popd substring"
   [ -z "$out" ] || fail "prefilter fast-allow produced output: $out"
   [ ! -e "$marker" ] || fail "prefilter fast-allow still invoked the node policy owner"

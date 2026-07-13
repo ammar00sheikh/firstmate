@@ -14,7 +14,7 @@
 // runs only when this module is invoked directly, never on import.
 
 import path from "node:path";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const REASONS = {
@@ -28,10 +28,22 @@ const REASONS = {
   "watcher-direct": "bin/fm-watch.sh must not be run directly; arm the watcher with bin/fm-watch-arm.sh or run bin/fm-watch-checkpoint.sh instead",
 };
 
+// --command-file exists because a literal NEWLINE cannot survive the Windows argv
+// boundary. A line-continuation obfuscation - `bin/fm-watc\<newline>h-arm.sh &` -
+// reaches a native program on Windows with the newline simply GONE, so the classifier
+// never sees the construct it is meant to catch and the guard silently ALLOWS it.
+// Reading the command from a file preserves its bytes exactly, on every platform.
+// --command remains the primary form and is unchanged.
 function parseArguments(argv) {
   const result = { command: "", root: "", home: "" };
   for (let i = 0; i < argv.length; i += 1) {
     const name = argv[i];
+    if (name === "--command-file") {
+      if (i + 1 >= argv.length) throw new Error(`${name} requires a value`);
+      result.command = readFileSync(argv[i + 1], "utf8");
+      i += 1;
+      continue;
+    }
     if (name === "--command" || name === "--root" || name === "--home") {
       if (i + 1 >= argv.length) throw new Error(`${name} requires a value`);
       result[name.slice(2)] = argv[i + 1];
@@ -601,10 +613,35 @@ const PROTECTED_SCRIPTS = [
   { relative: "bin/fm-watch.sh", kind: "watch" },
 ];
 
+// Every path this policy REASONS about is a path written in a SHELL command, and a
+// shell path is POSIX - "bin/fm-watch-arm.sh" - on every platform firstmate runs on,
+// Windows included (the shell there is Git Bash).
+//
+// node's `path`, however, is platform-flavoured: on Windows path.normalize() and
+// path.join() return BACKSLASHES. So `path.normalize("bin/fm-watch-arm.sh")` came
+// back as "bin\\fm-watch-arm.sh" and never equalled the "bin/fm-watch-arm.sh" it was
+// compared against - the watcher scripts stopped being recognized as protected at
+// all, and the guard ALLOWED commands it exists to deny (`bin/fm-watch-arm.sh &`).
+// It failed silently and open, which is the worst way for a seatbelt to fail.
+//
+// The textual path logic therefore uses path.posix throughout, with separators
+// normalized first (the --root/--home the shell passes arrive backslashed, because
+// MSYS converts POSIX argv to native form when it invokes a native program like
+// node). Filesystem calls - realpathSync - keep using the native `path`/`fs`, which
+// is correct: those really do touch the native filesystem.
+const toPosixPath = (value) => (typeof value === "string" ? value.replace(/\\/g, "/") : value);
+
 function protectedIdentity(value, root) {
-  const normalized = path.normalize(value);
+  const normalized = path.posix.normalize(toPosixPath(value));
+  const posixRoot = toPosixPath(root);
   for (const { relative, kind } of PROTECTED_SCRIPTS) {
-    if (normalized === relative || normalized === path.join(root, relative) || normalized.endsWith(`/${relative}`)) return kind;
+    if (
+      normalized === relative ||
+      normalized === path.posix.join(posixRoot, relative) ||
+      normalized.endsWith(`/${relative}`)
+    ) {
+      return kind;
+    }
   }
   return "";
 }
@@ -856,8 +893,13 @@ function analyzeProgram(command, context, depth = 0) {
 
 function xModePathAllowed(value, home) {
   if (value === "config/x-mode.env" || value === "./config/x-mode.env") return true;
-  if (!path.isAbsolute(value)) return false;
-  return path.normalize(value) === path.join(path.normalize(home), "config/x-mode.env");
+  // POSIX semantics: see toPosixPath above. A shell path is POSIX everywhere.
+  const posixValue = toPosixPath(value);
+  if (!path.posix.isAbsolute(posixValue)) return false;
+  return (
+    path.posix.normalize(posixValue) ===
+    path.posix.join(path.posix.normalize(toPosixPath(home)), "config/x-mode.env")
+  );
 }
 
 function ordinaryWordsOnly(tokens) {
@@ -900,7 +942,7 @@ function blessedProgram(analysis, context) {
 }
 
 function decision(command, root, home) {
-  const context = { root: path.normalize(root), home: path.normalize(home), protectedVariables: new Set(), watcherPatterns: new Set(), watcherPids: new Set() };
+  const context = { root: path.posix.normalize(toPosixPath(root)), home: path.posix.normalize(toPosixPath(home)), protectedVariables: new Set(), watcherPatterns: new Set(), watcherPids: new Set() };
   const analysis = analyzeProgram(command, context);
   if (analysis.broadKill) return deny("broad-watcher-kill");
   if (analysis.error && analysis.protectedFound) return deny("unclassifiable-protected-command");

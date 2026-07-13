@@ -35,6 +35,14 @@
 # OpenCode and Pi consume exit 2 plus stderr.
 set -u
 
+# Sourced at the TOP, before the stdin transport's first jq call: Windows jq emits
+# CRLF, and a wrapper sourced later would leave that extraction handing the classifier
+# a command with CR+LF newlines. See bin/fm-arm-pretool-check.sh. No-op on POSIX.
+# shellcheck source=bin/fm-jq-lib.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-jq-lib.sh"
+# shellcheck source=bin/fm-path-lib.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-path-lib.sh"
+
 CMD=""
 CMD_SET=0
 CLAUDE_MODE=0
@@ -144,7 +152,18 @@ POLICY="$FM_ROOT/bin/fm-cd-command-policy.mjs"
 command -v node >/dev/null 2>&1 || exit 0
 [ -f "$POLICY" ] || exit 0
 
-POLICY_OUTPUT=$(node "$POLICY" --command "$CMD" 2>/dev/null) || exit 0
+if fm_path_is_windows; then
+  # A literal newline is lost across the Windows argv boundary, so the command is
+  # handed to node as a FILE (exact bytes), and MSYS_NO_PATHCONV stops MSYS rewriting
+  # POSIX argv to native form. See bin/fm-arm-pretool-check.sh for the full reasoning.
+  FM_POLICY_CMD_FILE=$(mktemp "${TMPDIR:-/tmp}/fm-cd-cmd.XXXXXX") || exit 0
+  printf '%s' "$CMD" > "$FM_POLICY_CMD_FILE" || { rm -f "$FM_POLICY_CMD_FILE"; exit 0; }
+  POLICY_OUTPUT=$(MSYS_NO_PATHCONV=1 node "$(fm_path_native "$POLICY")" --command-file "$(fm_path_native "$FM_POLICY_CMD_FILE")" 2>/dev/null) \
+    || { rm -f "$FM_POLICY_CMD_FILE"; exit 0; }
+  rm -f "$FM_POLICY_CMD_FILE"
+else
+  POLICY_OUTPUT=$(node "$POLICY" --command "$CMD" 2>/dev/null) || exit 0
+fi
 [ -n "$POLICY_OUTPUT" ] || exit 0
 
 TAB=$(printf '\t')

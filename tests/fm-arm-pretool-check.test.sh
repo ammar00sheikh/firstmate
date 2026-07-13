@@ -374,12 +374,17 @@ test_failopen_missing_jq() {
   dir=$(fm_test_tmproot fm-arm-pretool-check)
   fakebin="$dir/fakebin"
   mkdir -p "$fakebin"
-  local tool
+  local tool rpath
   for tool in bash grep sed tr; do
-    real=$(command -v "$tool")
-    ln -sf "$real" "$fakebin/$tool"
+    fm_link_tool "$fakebin" "$tool" || continue
   done
-  PATH="$fakebin" bash -c "printf '%s' '{\"tool_input\":{\"command\":\"bin/fm-watch-arm.sh &\"}}' | '$CHECK'" >/dev/null 2>&1
+  # A PATH of just the fakebin has no working bash on Windows - an MSYS binary cannot
+  # be relocated (bash.exe outside /usr/bin cannot find msys-2.0.dll), so the hook dies
+  # with 127 before it can fail open, and the fixture reports that as a crash-deny.
+  # fm_restricted_path supplies the real tools while keeping jq - the thing under test -
+  # genuinely absent.
+  rpath=$(fm_restricted_path "$fakebin" jq bash grep sed tr)     || { pass "missing-jq fail-open needs a PATH with the core tools but without jq; this host cannot build one, skipping"; return; }
+  PATH="$rpath" bash -c "printf '%s' '{\"tool_input\":{\"command\":\"bin/fm-watch-arm.sh &\"}}' | '$CHECK'" >/dev/null 2>&1
   rc=$?
   [ "$rc" -eq 0 ] || fail "missing jq must fail open (exit 0) rather than crash-deny, got exit $rc"
   pass "fail-open: missing jq on stdin path"

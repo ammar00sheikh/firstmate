@@ -43,7 +43,12 @@ function resolvePath(anchor) {
 
 function runGuard(root) {
   if (!root) return Promise.resolve({ code: 0, stderr: "" });
-  return runProcess(`${root}/bin/fm-turnend-guard.sh`, [], '{"stop_hook_active":false}');
+  // Spawned THROUGH bash, not as a bare path. node's spawn() executes a program, and
+  // on Windows it has no notion of a shebang - handed a .sh path it fails with ENOENT
+  // and the guard silently never runs, which is precisely the blind turn-end this
+  // plugin exists to prevent. On POSIX this is equivalent: the script's shebang is
+  // bash either way.
+  return runProcess("bash", [`${root}/bin/fm-turnend-guard.sh`], '{"stop_hook_active":false}');
 }
 
 async function letWatchArmRun(sessionID, client) {

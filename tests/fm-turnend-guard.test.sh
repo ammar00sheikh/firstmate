@@ -547,7 +547,18 @@ printf 'guard-fired\n' >&2
 exit 2
 EOF
   chmod +x "$worktree_dir/bin/fm-turnend-guard.sh"
-  out=$(PLUGIN="$plugin" DIRECTORY="$wrong_dir" WORKTREE="$worktree_dir" node 2>&1 <<'EOF'
+  # Two flags, both about ESM detection, neither about behavior:
+  #   --input-type=module            the stdin program below is ESM (top-level import
+  #                                  and await). node only auto-detects that on stdin
+  #                                  from v22 onward.
+  #   --experimental-detect-module   the PLUGIN it imports is ESM too, but carries a
+  #                                  .js extension with no package.json "type": "module"
+  #                                  above it, so node <22 loads it as CommonJS and dies
+  #                                  on its first `import`.
+  # On node 22+ both are the default and these are no-ops. Without them an older node
+  # fails to parse the plugin at all, which the fixture reports as the plugin failing to
+  # run the guard - a product bug that is not there.
+  out=$(PLUGIN="$plugin" DIRECTORY="$wrong_dir" WORKTREE="$worktree_dir" node --input-type=module --experimental-detect-module 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
 
 const mod = await import(pathToFileURL(process.env.PLUGIN).href);

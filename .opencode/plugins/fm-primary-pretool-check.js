@@ -54,7 +54,11 @@ export const FmPrimaryPretoolCheck = async ({ directory, worktree }) => {
       const command = output?.args?.command;
       if (!command || typeof command !== "string") return;
 
-      const result = await runProcess(`${root}/bin/fm-arm-pretool-check.sh`, ["--command", command]);
+      // Spawned THROUGH bash, not as a bare path. node's spawn() executes a PROGRAM and on
+      // Windows has no notion of a shebang, so handed a .sh path it fails with ENOENT and
+      // the check silently never runs - leaving the seatbelt this file exists to fasten
+      // undone. On POSIX this is equivalent: the script's shebang is bash either way.
+      const result = await runProcess("bash", [`${root}/bin/fm-arm-pretool-check.sh`, "--command", command]);
       if (result.code !== 2) return;
 
       const reason = result.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt";

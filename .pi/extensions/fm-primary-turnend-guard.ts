@@ -55,9 +55,13 @@ function markLoaded(): void {
   writeFileSync(marker, `${extensionVersion}\n${process.pid}\n`);
 }
 
+  // Spawned THROUGH bash, not as a bare path. node's spawn() executes a PROGRAM and on
+  // Windows has no notion of a shebang, so handed a .sh path it fails with ENOENT and the
+  // guard silently never runs - the blind turn-end this extension exists to prevent.
+  // On POSIX this is equivalent: the script's shebang is bash either way.
 function runGuard(): Promise<{ code: number; stderr: string }> {
   return new Promise((resolveResult) => {
-    const child = spawn(`${root}/bin/fm-turnend-guard.sh`, {
+    const child = spawn("bash", [`${root}/bin/fm-turnend-guard.sh`], {
       stdio: ["pipe", "ignore", "pipe"],
     });
     let stderr = "";
@@ -79,7 +83,7 @@ function runGuard(): Promise<{ code: number; stderr: string }> {
 // script owns its own decision and is inert outside the real primary checkout.
 function runChecker(script: string, command: string): Promise<{ code: number; stderr: string }> {
   return new Promise((resolveResult) => {
-    const child = spawn(`${root}/bin/${script}`, ["--command", command], {
+    const child = spawn("bash", [`${root}/bin/${script}`, "--command", command], {
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";

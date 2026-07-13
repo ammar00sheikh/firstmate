@@ -126,7 +126,16 @@ build_old_bin() {  # <name> -> echoes root dir (root/bin/<script> is the entry p
   for f in $OLD_BIN_UNCHANGED_SIBLINGS; do
     ln -s "$ROOT/bin/$f" "$bin/$f"
   done
-  ln -s "$ROOT/bin/backends" "$bin/backends"
+  # COPY, never symlink, a real DIRECTORY out of the repo into a throwaway tree.
+  #
+  # Every fixture here is torn down with `rm -rf`, and a symlink pointing at the live
+  # bin/backends/ is a loaded gun aimed at the working copy: it only takes one tool or
+  # one platform that resolves the link before deleting - and the fixtures now create
+  # REAL symlinks on Windows (MSYS=winsymlinks:nativestrict), where they used to
+  # degrade to harmless copies. The repo's own backend adapters were found deleted from
+  # the working tree during this port, which then made unrelated suites fail in ways
+  # that looked like product bugs. A copy costs a few KB and cannot do that.
+  cp -R "$ROOT/bin/backends" "$bin/backends"
   for f in $OLD_BIN_REFACTORED; do
     git -C "$ROOT" show "$BASE_REF:bin/$f" > "$bin/$f"
     chmod +x "$bin/$f"

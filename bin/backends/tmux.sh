@@ -18,6 +18,34 @@
 # (bin/fm-supervise-daemon.sh); this adapter sources that file and re-exports
 # its submit core under the backend's naming convention rather than
 # duplicating it, so the two consumers cannot drift apart.
+# WINDOWS: refuse, loudly, rather than run against a `tmux` that is not tmux.
+#
+# There is no native tmux for Windows - but `tmux` IS on PATH there, because the
+# Chocolatey psmux package installs a `tmux` alias pointing at the SAME binary
+# (`tmux -V` even answers "tmux 3.3.6"). So every `command -v tmux` guard passes and
+# this adapter would happily drive psmux while holding none of psmux's five
+# verified guards. Two of them are not cosmetic:
+#
+#   - `new-window -P -F '#{window_id}'` prints NOTHING on psmux (exit 0), so this
+#     adapter's window id - its whole rename-proof targeting story - comes back
+#     EMPTY. An empty target is not an error to psmux; it silently resolves to
+#     whatever pane is ACTIVE.
+#   - a DEAD target likewise resolves to the ACTIVE window, so a send to a
+#     torn-down task would be typed into another crewmate's pane, or firstmate's own.
+#
+# bin/backends/psmux.sh exists precisely to hold those guards. Failing loudly here
+# is the only safe answer: silently doing the wrong thing is what this whole port
+# has been about.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*)
+    echo "error: the tmux backend cannot run on Windows - there is no native tmux, and the 'tmux' on PATH is psmux's alias for the same binary, which this adapter's window-id and dead-target assumptions do not hold for. Use the psmux backend (it is the platform default; see docs/psmux-backend.md)." >&2
+    # This file is only ever SOURCED (via fm_backend_source), so `return` is the
+    # real exit; the `exit` is the standalone-execution backstop.
+    # shellcheck disable=SC2317
+    return 1 2>/dev/null || exit 1
+    ;;
+esac
+
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-tmux-lib.sh"
 

@@ -15,15 +15,16 @@
 #     A captain-relevant status must deliver exactly ONE sentinel-prefixed,
 #     single-line digest with no duplicate or spurious user submission.
 #
-# Isolation: all test tmux runs on a dedicated socket (tmux -L afk-e2e-<pid>).
-# A tmux shim first on PATH redirects the daemon's bare `tmux` calls to the
+# Isolation: all test multiplexer runs on a dedicated socket (-L afk-e2e-<pid>);
+# psmux implements tmux's `-L` server isolation too.
+# A shim first on PATH redirects the daemon's bare multiplexer calls to the
 # private socket. The daemon points at a throwaway state dir (FM_STATE_OVERRIDE)
 # and the test pane (FM_SUPERVISOR_TARGET). Nothing touches the live fleet.
-# FM_SUPERVISOR_BACKEND=tmux is passed explicitly (not left to auto-detection):
+# FM_SUPERVISOR_BACKEND="$MUX" is passed explicitly (not left to auto-detection):
 # this test's own process may itself be running inside herdr (HERDR_ENV=1 is
 # inherited by every process herdr manages a pane for), which would otherwise
 # leak into the spawned daemon subprocess and misdetect backend=herdr against
-# what is actually a tmux pane on the private socket.
+# what is actually a $MUX pane on the private socket.
 #
 # Assert on submitted CONTENT (logged verbatim by the supervisor pane), not pane
 # appearance - terminal line-wrapping looks like newlines but isn't.
@@ -32,13 +33,36 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DAEMON="$ROOT/bin/fm-supervise-daemon.sh"
 
-# Skip gracefully if tmux is not installed.
-command -v tmux >/dev/null 2>&1 || { echo "skip: tmux not found"; exit 0; }
+# The multiplexer this e2e drives. tmux everywhere it exists; psmux on Windows,
+# where tmux has no native binary at all. psmux implements tmux's CLI - including
+# the `-L <socket>` server isolation this suite depends on - and firstmate's psmux
+# supervisor primitives ARE the tmux ones with the binary swapped
+# (bin/backends/psmux.sh), so the SAME body exercises the SAME away-mode injection
+# path on both. Only the binary and the backend name change.
+#
+# Choosing by platform rather than by `command -v tmux` is deliberate: on Windows
+# that check SUCCEEDS and is a lie - the Chocolatey psmux package installs a `tmux`
+# alias for the same binary, so the check would pass and this suite would drive
+# psmux through the tmux adapter, a path bin/backends/tmux.sh now refuses to take.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) MUX=psmux ;;
+  *) MUX=tmux ;;
+esac
+command -v "$MUX" >/dev/null 2>&1 || { echo "skip: $MUX not found"; exit 0; }
 
-REAL_TMUX=$(command -v tmux)
+# bin/fm-tmux-lib.sh's primitives (pane_input_pending, the submit core) drive
+# $FM_TMUX_BIN. This suite calls them DIRECTLY - not only through the daemon, which
+# sets it via bin/backends/psmux.sh - so it must point them at the same binary the
+# shim below intercepts. Left at its `tmux` default, pane_input_pending would escape
+# the shim entirely and query the REAL default socket, where the supervisor pane does
+# not exist: the self-check would fail with no indication that it had been talking to
+# the wrong server all along. On POSIX this resolves to `tmux`, exactly as before.
+export FM_TMUX_BIN="$MUX"
+
+MUX_BIN=$(command -v "$MUX")
 SOCKET="afk-e2e-$$"
 STATE_DIR=
-TMUX_SHIM_DIR=
+MUX_SHIM_DIR=
 LOG_FILE=
 DAEMON_PID=
 SUPERVISOR_PANE=
@@ -53,10 +77,10 @@ cleanup_all() {
     kill "$DAEMON_PID" 2>/dev/null || true
     wait "$DAEMON_PID" 2>/dev/null || true
   fi
-  if [ -n "${SOCKET:-}" ] && [ -n "${REAL_TMUX:-}" ]; then
-    "$REAL_TMUX" -L "$SOCKET" kill-server 2>/dev/null || true
+  if [ -n "${SOCKET:-}" ] && [ -n "${MUX_BIN:-}" ]; then
+    "$MUX_BIN" -L "$SOCKET" kill-server 2>/dev/null || true
   fi
-  rm -rf "${TMUX_SHIM_DIR:-}" 2>/dev/null || true
+  rm -rf "${MUX_SHIM_DIR:-}" 2>/dev/null || true
   rm -rf "${STATE_DIR:-}" 2>/dev/null || true
 }
 trap cleanup_all EXIT
@@ -72,14 +96,41 @@ LOG_FILE="$STATE_DIR/submitted.log"
 # shellcheck source=bin/fm-supervise-daemon.sh
 . "$DAEMON"
 
-# Private tmux server with a supervisor session.
-"$REAL_TMUX" -L "$SOCKET" new-session -d -s supervisor -x 200 -y 50
-SUPERVISOR_PANE=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t supervisor '#{pane_id}')
+# Private multiplexer server with a supervisor session.
+"$MUX_BIN" -L "$SOCKET" new-session -d -s supervisor -x 200 -y 50
+SUPERVISOR_PANE=$("$MUX_BIN" -L "$SOCKET" display-message -p -t supervisor '#{pane_id}')
+
+# WINDOWS: a psmux pane starts as PowerShell, and the supervisor loop below is a
+# bash script. Worse, bare `bash` inside a PowerShell pane resolves to WSL (which
+# fails with HCS_E_HYPERV_NOT_INSTALLED on a host without it), so the pane must be
+# handed to Git Bash BY ABSOLUTE PATH - exactly what bin/backends/psmux.sh does for
+# every task pane it creates. Without this the loop never starts and the composer
+# self-check below fails with no hint as to why.
+if [ "$MUX" = psmux ]; then
+  ready_marker='__FM_AFK_E2E_BASH__'
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" \
+    "& '${FM_PSMUX_BASH:-C:\\Program Files\\Git\\bin\\bash.exe}' -l" Enter
+  sleep 2
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" "echo $ready_marker-ok" Enter
+  i=0
+  while [ "$i" -lt 20 ]; do
+    if "$MUX_BIN" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null \
+        | grep -qx -- "$ready_marker-ok"; then
+      break
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  [ "$i" -lt 20 ] || fail "supervisor pane never reached a POSIX shell (tried Git Bash at ${FM_PSMUX_BASH:-C:\\Program Files\\Git\\bin\\bash.exe})"
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" clear Enter
+  sleep 1
+fi
 
 # Supervisor pane loop: a small deterministic composer that logs each submitted
 # line verbatim (hex + text + classification). It draws the in-progress input
 # itself instead of relying on the terminal driver's canonical-mode echo, because
-# tmux cursor placement for that echo varies across CI environments.
+# cursor placement for that echo varies across CI environments. (Verified to work
+# unchanged in a psmux pane: stty raw mode is real there.)
 LOOP_SCRIPT="$STATE_DIR/supervisor-loop.sh"
 cat > "$LOOP_SCRIPT" <<'LOOP'
 #!/usr/bin/env bash
@@ -126,14 +177,14 @@ LOOP
 chmod +x "$LOOP_SCRIPT"
 
 # Start the loop in the supervisor pane.
-"$REAL_TMUX" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" \
+"$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" \
   "bash '$LOOP_SCRIPT' '$LOG_FILE'" Enter
 sleep 1  # let the loop start and settle
 
-# tmux shim: redirects bare `tmux` to the private socket. Optionally swallows
-# the first Enter (file-based flag) for Scenario B.
-TMUX_SHIM_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-shim.XXXXXX")
-cat > "$TMUX_SHIM_DIR/tmux" <<SHIM
+# Shim: redirects the daemon's bare `$MUX` calls to the private socket. Optionally
+# swallows the first Enter (file-based flag) for Scenario B.
+MUX_SHIM_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-shim.XXXXXX")
+cat > "$MUX_SHIM_DIR/$MUX" <<SHIM
 #!/usr/bin/env bash
 if [ "\${1:-}" = "send-keys" ] && [ -f "$STATE_DIR/.swallow-enter" ]; then
   shift
@@ -145,21 +196,21 @@ if [ "\${1:-}" = "send-keys" ] && [ -f "$STATE_DIR/.swallow-enter" ]; then
     fi
     _args+=("\$_arg")
   done
-  exec "$REAL_TMUX" -L "$SOCKET" send-keys "\${_args[@]}"
+  exec "$MUX_BIN" -L "$SOCKET" send-keys "\${_args[@]}"
 fi
-exec "$REAL_TMUX" -L "$SOCKET" "\$@"
+exec "$MUX_BIN" -L "$SOCKET" "\$@"
 SHIM
-chmod +x "$TMUX_SHIM_DIR/tmux"
+chmod +x "$MUX_SHIM_DIR/$MUX"
 
 # Create a fake crewmate window (the watcher lists fm-* windows for stale
 # detection). The pane is an inert shell - it just needs to exist.
-"$REAL_TMUX" -L "$SOCKET" new-window -d -n fm-fake-c1 -t supervisor
+"$MUX_BIN" -L "$SOCKET" new-window -d -n fm-fake-c1 -t supervisor
 
 start_daemon() {
-  PATH="$TMUX_SHIM_DIR:$PATH" \
+  PATH="$MUX_SHIM_DIR:$PATH" \
   FM_STATE_OVERRIDE="$STATE_DIR" \
   FM_SUPERVISOR_TARGET="$SUPERVISOR_PANE" \
-  FM_SUPERVISOR_BACKEND=tmux \
+  FM_SUPERVISOR_BACKEND="$MUX" \
   FM_ESCALATE_BATCH_SECS=0 \
   FM_HOUSEKEEPING_TICK=1 \
   FM_POLL=1 \
@@ -217,30 +268,34 @@ reset_state() {
 
 selfcheck_pane_input_pending() {
   local check_text="selfcheck-marker-12345"
-  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" -l "$check_text"
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" -l "$check_text"
   if wait_for_pane_input_pending; then
     # Detected - clean up the text and proceed.
-    "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
+    "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
     sleep 0.3
     return 0
   fi
   # Not detected - print diagnostics and fail.
-  echo "pane_input_pending cannot detect typed text in this tmux environment" >&2
+  echo "pane_input_pending cannot detect typed text in this $MUX environment" >&2
   local _cy _line
-  _cy=$("$REAL_TMUX" -L "$SOCKET" display-message -p -t "$SUPERVISOR_PANE" '#{cursor_y}' 2>/dev/null)
+  _cy=$("$MUX_BIN" -L "$SOCKET" display-message -p -t "$SUPERVISOR_PANE" '#{cursor_y}' 2>/dev/null)
   echo "  cursor_y=$_cy" >&2
   echo "  pane capture (first 10 lines):" >&2
-  "$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null | head -10 | sed 's/^/    /' >&2
-  _line=$("$REAL_TMUX" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null | sed -n "$((_cy + 1))p")
+  "$MUX_BIN" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null | head -10 | sed 's/^/    /' >&2
+  _line=$("$MUX_BIN" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null | sed -n "$((_cy + 1))p")
   echo "  cursor line: '$_line'" >&2
-  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
   fail "pane_input_pending self-check failed"
 }
 
 wait_for_pane_input_pending() {
   local i=0
   while [ "$i" -lt 30 ]; do
-    if PATH="$TMUX_SHIM_DIR:$PATH" pane_input_pending "$SUPERVISOR_PANE"; then
+    # Pass the backend EXPLICITLY. pane_input_pending defaults it to `tmux`, and on
+    # Windows that adapter refuses to load (there is no native tmux), so the default
+    # would report `unknown` for a perfectly healthy psmux pane - the composer state
+    # is right there, but nothing would ever be asked for it.
+    if PATH="$MUX_SHIM_DIR:$PATH" pane_input_pending "$SUPERVISOR_PANE" "$MUX"; then
       return 0
     fi
     sleep 0.1
@@ -260,7 +315,7 @@ test_scenario_a() {
 
   # Type partial text into the supervisor pane with NO Enter. This simulates the
   # captain returning and starting to type before afk has been cleared.
-  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" -l "human draft text"
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" -l "human draft text"
   wait_for_pane_input_pending \
     || fail "Scenario A: human draft text did not become detectable as pending input"
 
@@ -283,7 +338,7 @@ test_scenario_a() {
   fi
 
   # Now submit the human's text (Enter). The pane goes idle.
-  "$REAL_TMUX" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
+  "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
   sleep 0.5
 
   # Wait for the daemon to retry injection (housekeeping tick = 1s).

@@ -206,9 +206,28 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
     printf 'empty'; return 0
   fi
   # Strip a leading prompt glyph, then re-judge the remainder.
+  #
+  # The prefix is removed LITERALLY, never as `${content#??}` ("two characters").
+  # `?` in a bash pattern means one CHARACTER only when the locale says so, and
+  # Git Bash starts with LANG unset - so bash falls back to the C locale and `??`
+  # strips two BYTES. `❯` is three bytes in UTF-8, so a byte-strip left a mangled
+  # `\xaf ` behind, the idle-placeholder match then missed, and an idle agent
+  # composer was classified `pending` - which is exactly the state the away-mode
+  # daemon refuses to inject into. Matching the literal glyph is locale-independent
+  # and identical on a UTF-8 host.
   case "$content" in
-    '❯ '*|'› '*|'> '*|'$ '*|'% '*|'# '*) content=${content#??} ;;
-    '❯'*|'›'*|'>'*|'$'*|'%'*|'#'*) content=${content#?} ;;
+    '❯ '*) content=${content#'❯ '} ;;
+    '› '*) content=${content#'› '} ;;
+    '> '*) content=${content#'> '} ;;
+    '$ '*) content=${content#'$ '} ;;
+    '% '*) content=${content#'% '} ;;
+    '# '*) content=${content#'# '} ;;
+    '❯'*) content=${content#'❯'} ;;
+    '›'*) content=${content#'›'} ;;
+    '>'*) content=${content#'>'} ;;
+    '$'*) content=${content#'$'} ;;
+    '%'*) content=${content#'%'} ;;
+    '#'*) content=${content#'#'} ;;
   esac
   content="${content#"${content%%[![:space:]]*}"}"
   content="${content%"${content##*[![:space:]]}"}"

@@ -14,6 +14,17 @@ fail() { printf 'not ok - %s\n' "$1" >&2; cleanup_all; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
 
 command -v tmux >/dev/null 2>&1 || { echo "skip: tmux not found"; exit 0; }
+# `command -v tmux` succeeding is NOT proof of tmux on Windows: the Chocolatey psmux
+# package installs a `tmux` alias for the SAME binary, and it answers `tmux -V` with
+# "tmux 3.3.6". Driving this suite against it would not smoke-test tmux, it would
+# smoke-test psmux through the wrong adapter - and psmux's own coverage lives in
+# tests/fm-backend-psmux.test.sh. There is no native tmux for Windows, so skip.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*)
+    echo "skip: no native tmux on Windows (the 'tmux' on PATH is psmux's alias; see tests/fm-backend-psmux.test.sh)"
+    exit 0
+    ;;
+esac
 REAL_TMUX=$(command -v tmux)
 SOCKET="fm-backend-smoke-$$"
 SHIM_DIR=

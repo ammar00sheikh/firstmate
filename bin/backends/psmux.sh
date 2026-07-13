@@ -74,11 +74,21 @@ FM_PSMUX_SHELL_TIMEOUT="${FM_PSMUX_SHELL_TIMEOUT:-20}"
 # `list-windows` is the ONE surface that tells the truth, so every operation below
 # gates on it first. This is the reason each op is wrapped rather than calling
 # psmux directly.
+# A target may be any of the three forms firstmate hands around, and all three must
+# be recognized or a LIVE endpoint is reported gone:
+#   %<n>            a PANE id - what the away-mode daemon supervises firstmate's own
+#                   pane by (TMUX_PANE / display-message '#{pane_id}').
+#   @<n>            a WINDOW id - the rename-proof handle a task is spawned with.
+#   <session>:<win> a session:window name - the meta-recorded `window=` form.
+# list-panes -a carries all three at once, which is why it is used rather than
+# list-windows: gating on windows alone silently refused every pane-targeted
+# operation, so the daemon read a healthy supervisor pane as unknown and never
+# injected.
 fm_backend_psmux_target_ready() {  # <target> [expected-label]
   local target=$1
   [ -n "$target" ] || return 1
-  psmux list-windows -a -F '#{window_id}	#{session_name}:#{window_name}' 2>/dev/null \
-    | awk -F'\t' -v t="$target" '$1 == t || $2 == t { found = 1; exit } END { exit !found }'
+  psmux list-panes -a -F '#{pane_id}	#{window_id}	#{session_name}:#{window_name}' 2>/dev/null \
+    | awk -F'\t' -v t="$target" '$1 == t || $2 == t || $3 == t { found = 1; exit } END { exit !found }'
 }
 
 fm_backend_psmux_require_target() {  # <target>

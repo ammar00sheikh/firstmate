@@ -513,8 +513,19 @@ fm_backend_resolve_selector() {  # <raw-target> <state-dir>
         printf '%s' "$window"
         return 0
       fi
-      fm_backend_source tmux || return 1
-      fm_backend_tmux_resolve_bare_selector "$raw"
+      # The ad hoc bare-window-name fallback resolves against the live inventory of
+      # the PLATFORM's multiplexer - psmux on Windows, where the tmux adapter refuses
+      # to load at all (there is no native tmux; the `tmux` on PATH is psmux's alias).
+      case "$(fm_backend_platform_default)" in
+        psmux)
+          fm_backend_source psmux || return 1
+          fm_backend_psmux_resolve_bare_selector "$raw"
+          ;;
+        *)
+          fm_backend_source tmux || return 1
+          fm_backend_tmux_resolve_bare_selector "$raw"
+          ;;
+      esac
       ;;
   esac
 }

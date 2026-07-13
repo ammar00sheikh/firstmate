@@ -73,6 +73,14 @@ fm_test_tmproot() {
 # shadow real tools with stubs. fm_fake_exit0 drops trivial exit-0 stubs for the
 # named tools into a fakebin dir.
 
+# The fixtures call `jq` themselves (extracting keys, asserting on snapshot fields),
+# so they need the same CR-stripping wrapper the product uses. Windows jq is a native
+# binary and emits CRLF; bash does not treat CR as whitespace, so `for k in $(jq -r
+# 'keys[]')` yields "schema<CR>" and every comparison against it silently fails. No-op
+# on POSIX.
+# shellcheck source=bin/fm-jq-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)/fm-jq-lib.sh"
+
 # WINDOWS: fixtures that build symlinks (a symlinked project prefix, a CLAUDE.md ->
 # AGENTS.md link) get a silent COPY from `ln -s` under MSYS unless this is set - it
 # returns rc=0 and writes a regular file, so the fixture's own setup is wrong before
@@ -100,8 +108,18 @@ fm_test_base_path() {
   fi
   case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*)
-      for t in git curl node; do
-        d=$(command -v "$t" 2>/dev/null) || continue
+      # Every REAL tool a fixture relies on but does not stub. On a POSIX host these
+      # all sit in /usr/bin and the hardcoded list covered them by accident; on
+      # Windows they are scattered (git and curl in /mingw64/bin, node under
+      # /c/Program Files/nodejs, jq wherever it was installed), so each one has to be
+      # found rather than assumed. A test that wants a tool ABSENT builds its PATH
+      # with fm_restricted_path instead, so widening this cannot weaken those.
+      for t in git curl node jq; do
+        # type -P, NOT command -v: this file defines `jq` as a shell FUNCTION (the
+        # CRLF wrapper above), and command -v would answer with the function name,
+        # so dirname would yield "." and the real jq would never reach the PATH.
+        # type -P searches PATH only.
+        d=$(type -P "$t" 2>/dev/null) || continue
         d=$(dirname "$d")
         case ":$base:" in
           *":$d:"*) ;;
@@ -124,7 +142,7 @@ fm_test_base_path() {
 # the restricted PATH with fm_restricted_path instead, which restricts by DIRECTORY.
 fm_link_tool() {  # <fakebin> <tool>
   local fakebin=$1 tool=$2 path
-  path=$(command -v "$tool" 2>/dev/null) || return 1
+  path=$(type -P "$tool" 2>/dev/null) || return 1
   case "$(uname -s 2>/dev/null)" in
     MINGW*|MSYS*|CYGWIN*) return 0 ;;
   esac
@@ -151,7 +169,7 @@ fm_restricted_path() {  # <fakebin> <absent-tool[,absent-tool...]> <allowed-tool
     *) printf '%s' "$fakebin"; return 0 ;;
   esac
   for t in "$@"; do
-    p=$(command -v "$t" 2>/dev/null) || continue
+    p=$(type -P "$t" 2>/dev/null) || continue
     d=$(dirname "$p")
     case ":$dirs:" in
       *":$d:"*) ;;
@@ -162,7 +180,8 @@ fm_restricted_path() {  # <fakebin> <absent-tool[,absent-tool...]> <allowed-tool
   # The exclusion must actually hold, or the test would silently prove nothing.
   local IFS=,
   for probe in $absent; do
-    if PATH="$dirs" command -v "$probe" >/dev/null 2>&1; then
+    # type -P again: a shadowing shell function must not make an ABSENT tool look present.
+    if PATH="$dirs" type -P "$probe" >/dev/null 2>&1; then
       return 1
     fi
   done

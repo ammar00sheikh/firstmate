@@ -9,6 +9,12 @@
 # nested turn's own Stop hook exits without spawning another nested turn.
 set -u
 
+# jq on Windows is a native binary and emits CRLF; bin/fm-jq-lib.sh shadows it with
+# a CR-stripping wrapper that preserves jq's exit status. No-op on POSIX.
+# shellcheck source=bin/fm-jq-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-jq-lib.sh"
+
+
 PAYLOAD=$(cat 2>/dev/null || true)
 [ -n "$PAYLOAD" ] || exit 0
 

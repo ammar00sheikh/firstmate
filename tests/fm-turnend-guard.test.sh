@@ -93,8 +93,11 @@ install_guard_scripts() {
   cp "$ROOT/bin/fm-supervision-lib.sh" "$dir/bin/fm-supervision-lib.sh"
   cp "$ROOT/bin/fm-wake-lib.sh" "$dir/bin/fm-wake-lib.sh"
   # fm-wake-lib.sh and fm-harness.sh both source fm-ps-lib.sh (the single owner of
-  # process inspection), so this hand-listed bin/ subset must carry it too.
+  # process inspection), and fm-turnend-guard.sh sources fm-jq-lib.sh (the CRLF-safe
+  # jq wrapper), so this hand-listed bin/ subset must carry them too - a missing
+  # source here makes the hook print an error and fail the "silent when idle" test.
   cp "$ROOT/bin/fm-ps-lib.sh" "$dir/bin/fm-ps-lib.sh"
+  cp "$ROOT/bin/fm-jq-lib.sh" "$dir/bin/fm-jq-lib.sh"
   mkdir -p "$dir/docs"
   cp -R "$ROOT/docs/supervision-protocols" "$dir/docs/supervision-protocols"
   chmod +x "$dir/bin/fm-turnend-guard.sh" "$dir/bin/fm-turnend-guard-grok.sh" "$dir/bin/fm-supervision-instructions.sh" "$dir/bin/fm-harness.sh"

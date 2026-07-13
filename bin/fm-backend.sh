@@ -54,6 +54,14 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-${FM_ROOT:-$FM_BACKEND_DEFAULT_ROOT}}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 FM_BACKEND_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
+# jq on Windows is a native binary and emits CRLF; bin/fm-jq-lib.sh shadows it with
+# a CR-stripping wrapper that preserves jq's exit status. Sourced HERE so every
+# backend adapter this file loads (cmux, herdr, zellij) inherits it - they are
+# sourced into this same shell, so the function is already in scope for them.
+# No-op on POSIX.
+# shellcheck source=bin/fm-jq-lib.sh
+. "$FM_BACKEND_LIB_DIR/fm-jq-lib.sh"
+
 # Verified backend adapters. Extend only after a backend gets its own
 # bin/backends/<name>.sh and empirical verification, mirroring AGENTS.md
 # section 4's harness-verification discipline. herdr is EXPERIMENTAL (P2;

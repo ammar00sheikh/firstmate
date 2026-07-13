@@ -110,7 +110,12 @@ BASE_REF=$(resolve_base_ref) \
 # tmux-only conformance run the tmux adapter's behavior is what is under test,
 # and that is unchanged by any later (e.g. non-tmux backend) addition to
 # fm-backend.sh's own dispatch surface.
-OLD_BIN_UNCHANGED_SIBLINGS="fm-guard.sh fm-lock-lib.sh fm-tangle-lib.sh fm-tmux-lib.sh fm-composer-lib.sh fm-marker-lib.sh fm-wake-lib.sh fm-classify-lib.sh fm-ff-lib.sh fm-config-inherit-lib.sh fm-tasks-axi-lib.sh fm-project-mode.sh fm-harness.sh fm-crew-state.sh fm-backend.sh"
+# fm-ps-lib.sh (the single owner of process inspection) and fm-jq-lib.sh (the CRLF /
+# argv-safe jq wrapper) are sourced by fm-wake-lib.sh, fm-harness.sh, and
+# fm-backend.sh, so this hand-listed sibling set must carry them too. Without them the
+# snapshot dies on a missing source, and the resulting non-zero exit is then read as a
+# behavior DIFFERENCE from the current tree rather than as the broken fixture it is.
+OLD_BIN_UNCHANGED_SIBLINGS="fm-guard.sh fm-lock-lib.sh fm-tangle-lib.sh fm-tmux-lib.sh fm-composer-lib.sh fm-marker-lib.sh fm-wake-lib.sh fm-classify-lib.sh fm-ff-lib.sh fm-config-inherit-lib.sh fm-tasks-axi-lib.sh fm-project-mode.sh fm-harness.sh fm-crew-state.sh fm-backend.sh fm-ps-lib.sh fm-jq-lib.sh"
 OLD_BIN_REFACTORED="fm-send.sh fm-peek.sh fm-watch.sh fm-spawn.sh fm-teardown.sh"
 
 build_old_bin() {  # <name> -> echoes root dir (root/bin/<script> is the entry point)
@@ -542,15 +547,20 @@ test_resolve_selector_three_forms() {
   out=$(fm_backend_resolve_selector 'fm-missing' "$state" 2>&1) && fail "fm-<id> with no meta should fail"
   assert_contains "$out" "no metadata for fm-missing" "missing-meta error text changed"
 
+  # The ad hoc bare-name fallback searches the live window inventory of the PLATFORM's
+  # multiplexer - psmux on Windows, where tmux has no native binary at all - so the
+  # fixture fakes whichever one fm_backend_platform_default names.
+  local mux
+  mux=$(fm_backend_platform_default)
   fakebin="$TMP_ROOT/resolve-fakebin"; mkdir -p "$fakebin"
-  cat > "$fakebin/tmux" <<'SH'
+  cat > "$fakebin/$mux" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
   list-windows) printf 'firstmate:adhoc\nother:otherwin\n' ;;
 esac
 exit 0
 SH
-  chmod +x "$fakebin/tmux"
+  chmod +x "$fakebin/$mux"
   out=$(PATH="$fakebin:$PATH" fm_backend_resolve_selector 'fm-adhoc' "$state" 2>&1) || true
   # fm-adhoc carries no meta file, so it is NOT the bare-name fallback path - it
   # is the fm-* meta-miss error path after exact-id and legacy-label metadata

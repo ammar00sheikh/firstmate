@@ -1401,6 +1401,17 @@ test_inject_wedge_alarm_throttles_when_marker_cannot_be_written() {
   state="$dir/state"; log="$dir/alert.log"; daemon_log="$dir/daemon.log"
   escalate_add "$state" "needs-decision: pick A"
   chmod u-w "$state"
+  # An UNWRITABLE DIRECTORY cannot be constructed on Windows. NTFS permissions are
+  # ACL-based and MSYS's chmod is only an approximation of them: `chmod u-w` on a
+  # directory does not stop its owner writing into it, so the marker this case exists
+  # to prove CANNOT be written is written anyway. The probe below states that as a
+  # fact about the host rather than asserting a behavior the platform cannot exhibit.
+  if : > "$state/.fm-writable-probe" 2>/dev/null; then
+    rm -f "$state/.fm-writable-probe"
+    chmod u+w "$state"
+    pass "unwritable-state-dir throttle needs a directory the owner cannot write; this host's chmod cannot make one (NTFS ACLs), skipping"
+    return
+  fi
   WEDGE_ALARM_LAST_EPOCH=0
   LOG="$daemon_log" FM_WEDGE_ALARM_LOG="$log" FM_MAX_DEFER_SECS=600 \
     FM_WEDGE_ALARM_CHANNEL=osascript FM_SUPERVISOR_BACKEND=herdr \
@@ -1475,7 +1486,12 @@ test_discover_supervisor_backend_precedence() {
   if out=$(FM_SUPERVISOR_BACKEND='' TMUX_PANE='' HERDR_ENV='' HERDR_PANE_ID='' discover_supervisor_backend); then
     fail "bare fallback (no override, no TMUX_PANE, no HERDR_ENV) should return non-zero"
   fi
-  [ "$out" = tmux ] || fail "bare fallback should still print tmux: $out"
+  # The bare fallback is the PLATFORM's multiplexer: psmux on Windows, where tmux has
+  # no native binary at all and a tmux fallback would drive psmux through the wrong
+  # adapter. FM_SUPERVISOR_BACKEND_DEFAULT owns that choice; assert against it rather
+  # than re-spelling "tmux" and encoding a POSIX-only assumption.
+  [ "$out" = "$FM_SUPERVISOR_BACKEND_DEFAULT" ] \
+    || fail "bare fallback should print the platform default ($FM_SUPERVISOR_BACKEND_DEFAULT): $out"
 
   pass "discover_supervisor_backend: override > TMUX_PANE > HERDR_ENV+HERDR_PANE_ID > tmux fallback"
 }

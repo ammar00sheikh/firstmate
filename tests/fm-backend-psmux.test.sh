@@ -47,6 +47,38 @@ test_psmux_detect_beats_the_tmux_shim() {
   pass "PSMUX_SESSION outranks psmux's \$TMUX compatibility shim, and real tmux still detects as tmux"
 }
 
+test_psmux_is_the_windows_platform_default() {
+  # Auto-detection only fires for a firstmate ALREADY inside a psmux pane. A
+  # firstmate launched from a plain Windows terminal falls through to the platform
+  # default, and defaulting that to tmux would shell out to a binary that does not
+  # exist on Windows at all.
+  local got
+  got=$(env -u FM_BACKEND -u TMUX -u PSMUX_SESSION -u HERDR_ENV -u CMUX_WORKSPACE_ID \
+    bash -c ". '$ROOT_DIR/bin/fm-backend.sh' >/dev/null 2>&1; fm_backend_platform_default")
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      [ "$got" = psmux ] || fail "Windows platform default is '$got'; expected psmux (tmux has no native Windows binary)" ;;
+    *)
+      [ "$got" = tmux ] || fail "non-Windows platform default is '$got'; expected tmux" ;;
+  esac
+
+  # An explicit setting must still outrank the platform default.
+  got=$(env -u TMUX -u PSMUX_SESSION FM_BACKEND=tmux \
+    bash -c ". '$ROOT_DIR/bin/fm-backend.sh' >/dev/null 2>&1; fm_backend_name")
+  [ "$got" = tmux ] || fail "FM_BACKEND=tmux did not outrank the platform default (got '$got')"
+
+  # And the meta compatibility contract must NOT shift with the default: a task
+  # meta with no backend= line still means tmux, because fm-spawn.sh writes an
+  # explicit backend= for every non-tmux backend (so a psmux task always records one).
+  local meta
+  meta=$(mktemp)
+  printf 'window=x\n' > "$meta"
+  got=$(fm_backend_of_meta "$meta")
+  rm -f "$meta"
+  [ "$got" = tmux ] || fail "a meta with no backend= resolved to '$got'; the compat contract requires tmux"
+  pass "psmux is the Windows platform default, explicit settings still win, and the backend= meta contract is unchanged"
+}
+
 test_psmux_create_reads_back_id_and_reaches_posix_shell() {
   local wid cmd path out i
   psmux new-session -d -s "$SES" >/dev/null 2>&1 || fail "could not create psmux session"
@@ -119,5 +151,6 @@ test_psmux_dead_target_is_refused_not_misdelivered() {
 
 test_psmux_is_known_and_spawn_capable
 test_psmux_detect_beats_the_tmux_shim
+test_psmux_is_the_windows_platform_default
 test_psmux_create_reads_back_id_and_reaches_posix_shell
 test_psmux_dead_target_is_refused_not_misdelivered

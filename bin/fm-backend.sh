@@ -291,7 +291,29 @@ fm_backend_name() {
     printf '%s' "$detected"
     return 0
   fi
-  printf 'tmux'
+  fm_backend_platform_default
+}
+
+# fm_backend_platform_default: the last-resort backend when nothing was explicitly
+# configured and nothing was auto-detected.
+#
+# tmux everywhere - EXCEPT Windows, where tmux does not exist as a native binary at
+# all. Defaulting a Windows host to tmux would mean every spawn shells out to a
+# command that is not there, and auto-detection cannot save it: PSMUX_SESSION is
+# only set for a firstmate that is ALREADY running inside a psmux pane, so a
+# firstmate launched from a plain Windows terminal would fall through to here and
+# pick a backend it cannot run. psmux is the reference session provider on Windows
+# (docs/psmux-backend.md), so it is the honest default there.
+#
+# This does not disturb the `backend=` meta contract: fm-spawn.sh writes an explicit
+# `backend=` line for every backend except tmux, so a psmux task always records
+# `backend=psmux` and fm_backend_of_meta's "absent means tmux" default still only
+# ever applies to genuine tmux tasks.
+fm_backend_platform_default() {
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) printf 'psmux' ;;
+    *) printf 'tmux' ;;
+  esac
 }
 
 # fm_backend_validate: refuse an unknown backend LOUDLY. Silent on success.

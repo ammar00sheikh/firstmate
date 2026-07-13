@@ -94,6 +94,33 @@ wait_file_equals() {
   return 1
 }
 
+# Wait for a path to appear. Same reason as wait_file_equals: an absorb is observable
+# only through the markers the watcher writes, and wait_live does not prove it has
+# written them yet.
+wait_file_exists() {
+  local path=$1 limit=${2:-$WATCH_EXIT_TICKS} i=0
+  while [ "$i" -lt "$limit" ]; do
+    [ -e "$path" ] && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Wait for a path to be REMOVED. The negative-assertion counterpart of the two above:
+# "the watcher cleared this marker" is only true once the watcher has run a poll, and
+# wait_live does not prove it has. Asserting the absence immediately reads a
+# not-yet-done clear as a failure to clear.
+wait_file_absent() {
+  local path=$1 limit=${2:-$WATCH_EXIT_TICKS} i=0
+  while [ "$i" -lt "$limit" ]; do
+    [ -e "$path" ] || return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # Portable mtime in epoch seconds. Platform-detected, never the `stat -f || stat -c`
 # fallback (which writes a partial filesystem dump on Linux; see fm-watch.sh).
 file_mtime() {
@@ -591,8 +618,8 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   fi
   [ ! -s "$out" ] || fail "fresh paused stale printed a wake reason during absorb"
   [ ! -s "$state/.wake-queue" ] || fail "fresh paused stale enqueued a wake during absorb"
-  [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$pane_hash" ] || fail "stale suppressor not advanced on paused absorb"
-  [ -e "$state/.paused-$key" ] || fail "paused flag not recorded on absorb"
+  wait_file_equals "$state/.stale-$key" "$pane_hash" || fail "stale suppressor not advanced on paused absorb"
+  wait_file_exists "$state/.paused-$key" || fail "paused flag not recorded on absorb"
   [ ! -e "$state/.stale-since-$key" ] || fail "a paused absorb must not start the wedge timer"
   reap "$pid"
 
@@ -692,9 +719,9 @@ test_secondmate_unpause_clears_pause_tracking() {
   watch_bg "$state" "$fakebin" "$out"
   pid=$!
   wait_live "$pid" 20 || fail "watcher exited while reconciling a resumed secondmate: $(cat "$out")"
-  [ ! -e "$state/.paused-$key" ] || { reap "$pid"; fail "resumed secondmate retained the pause marker"; }
-  [ ! -e "$state/.stale-$key" ] || { reap "$pid"; fail "resumed secondmate retained stale tracking"; }
-  [ ! -e "$state/.wedge-escalations-$key" ] || { reap "$pid"; fail "resumed secondmate retained wedge tracking"; }
+  wait_file_absent "$state/.paused-$key" || { reap "$pid"; fail "resumed secondmate retained the pause marker"; }
+  wait_file_absent "$state/.stale-$key" || { reap "$pid"; fail "resumed secondmate retained stale tracking"; }
+  wait_file_absent "$state/.wedge-escalations-$key" || { reap "$pid"; fail "resumed secondmate retained wedge tracking"; }
   reap "$pid"
   pass "a resumed secondmate clears pause and stale tracking before stale exemption"
 }
@@ -722,7 +749,7 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
   if ! wait_live "$pid" 30; then
     reap "$pid"; fail "a stale hash that entered pause was wedge-escalated: $(cat "$out")"
   fi
-  [ -e "$state/.paused-$key" ] || { reap "$pid"; fail "unchanged stale hash did not enter paused mode"; }
+  wait_file_exists "$state/.paused-$key" || { reap "$pid"; fail "unchanged stale hash did not enter paused mode"; }
   [ ! -e "$state/.stale-since-$key" ] || { reap "$pid"; fail "pause transition retained its wedge timer"; }
   reap "$pid"
 
@@ -737,8 +764,8 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
   if ! wait_live "$pid" 30; then
     reap "$pid"; fail "a stale hash that left pause did not resume wedge tracking: $(cat "$out")"
   fi
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS"     || { reap "$pid"; fail "unchanged stale hash did not restart wedge tracking after resume"; }
   [ ! -e "$state/.paused-$key" ] || { reap "$pid"; fail "unchanged stale hash retained paused mode after resume"; }
-  [ -s "$state/.stale-since-$key" ] || { reap "$pid"; fail "unchanged stale hash did not restart wedge tracking after resume"; }
   reap "$pid"
   unset FM_FAKE_CREW_STATE
   pass "unchanged stale hashes reclassify when a crew enters or leaves pause"
@@ -767,8 +794,8 @@ test_nonterminal_paused_rechecks_authoritative_state() {
   if ! wait_live "$pid" 30; then
     reap "$pid"; fail "an active run behind a declared pause surfaced instead of resuming wedge tracking: $(cat "$out")"
   fi
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS"     || { reap "$pid"; fail "authoritative active run did not resume wedge tracking"; }
   [ ! -e "$state/.paused-$key" ] || { reap "$pid"; fail "authoritative active run retained paused mode"; }
-  [ -s "$state/.stale-since-$key" ] || { reap "$pid"; fail "authoritative active run did not resume wedge tracking"; }
   reap "$pid"
   unset FM_FAKE_CREW_STATE
   pass "a declared pause is periodically rechecked against authoritative active-run state"
@@ -794,7 +821,7 @@ test_paused_authoritative_working_preserves_wedge_timer() {
     FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  wait_numeric_file "$state/.stale-since-$key" 30 || { reap "$pid"; fail "authoritative working state did not start wedge tracking"; }
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS" || { reap "$pid"; fail "authoritative working state did not start wedge tracking"; }
   since=$(cat "$state/.stale-since-$key")
   sleep 2
   [ "$(cat "$state/.stale-since-$key" 2>/dev/null || true)" = "$since" ] \
@@ -851,6 +878,15 @@ test_wedge_escalation_marks_demand_deep_inspection_after_threshold() {
   if ! wait_live "$pid" 30; then
     reap "$pid"; fail "watcher exited on the priming round (should absorb): $(cat "$out")"
   fi
+  # Wait for the priming round to actually ABSORB before killing it. wait_live only
+  # proves the watcher is alive, not that it has reached its first decision - which
+  # takes ~6.3s on Windows, well past wait_live's 3s. Reaping on the timer alone killed
+  # it before it ever wrote the suppressor, so every round below then looked like a
+  # FIRST sighting: the watcher absorbed instead of escalating and the wedge rounds
+  # could not happen at all. The suppressor write is the observable proof of the absorb
+  # this round exists to establish.
+  wait_file_equals "$state/.stale-$key" "$pane_hash" \
+    || { reap "$pid"; fail "priming round did not absorb and start the wedge timer: $(cat "$out")"; }
   reap "$pid"
 
   n=1
@@ -905,6 +941,12 @@ test_wedge_escalation_resets_when_pane_becomes_active() {
   if ! wait_live "$pid" 30; then
     reap "$pid"; fail "watcher exited on a fresh (changed) pane hash: $(cat "$out")"
   fi
+  # Wait for the watcher to actually PROCESS the changed pane before asserting the reset.
+  # This is a negative assertion, and wait_live only proves the watcher is alive - on
+  # Windows its first poll is ~6.3s away, so the pre-seeded counter was still on disk
+  # and the test read a not-yet-done reset as a failure to reset. Recording the new pane
+  # hash is the observable proof that poll ran; the counter reset happens with it.
+  wait_file_equals "$state/.hash-$key" "$(hash_text 'new output, crew active again')"     || { reap "$pid"; fail "watcher did not process the changed pane hash: $(cat "$out")"; }
   [ ! -e "$state/.wedge-escalations-$key" ] || fail "a changed pane hash did not reset the wedge-escalation counter"
   reap "$pid"
   unset FM_FAKE_CREW_STATE
@@ -930,7 +972,7 @@ test_nonterminal_stale_repairs_missing_or_corrupt_timer() {
     FM_STATE_OVERRIDE="$state" FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  wait_numeric_file "$state/.stale-since-$key" 30 || { reap "$pid"; fail "matching stale suppressor with missing timer did not initialize stale-since"; }
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS" || { reap "$pid"; fail "matching stale suppressor with missing timer did not initialize stale-since"; }
   if ! kill -0 "$pid" 2>/dev/null; then
     wait "$pid" 2>/dev/null || true
     fail "watcher exited while repairing a missing stale-since timer: $(cat "$out")"
@@ -944,7 +986,7 @@ test_nonterminal_stale_repairs_missing_or_corrupt_timer() {
     FM_STATE_OVERRIDE="$state" FM_STALE_ESCALATE_SECS=999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
   pid=$!
-  wait_numeric_file "$state/.stale-since-$key" 30 || { reap "$pid"; fail "matching stale suppressor with corrupt timer did not repair stale-since"; }
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS" || { reap "$pid"; fail "matching stale suppressor with corrupt timer did not repair stale-since"; }
   since=$(cat "$state/.stale-since-$key" 2>/dev/null || true)
   [ "$since" != "corrupt" ] || { reap "$pid"; fail "corrupt stale-since value was left in place"; }
   [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "corrupt stale-since repair enqueued a wake"; }

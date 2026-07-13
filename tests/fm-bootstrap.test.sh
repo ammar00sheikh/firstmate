@@ -19,7 +19,16 @@ set -u
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
+BASE_PATH=$(fm_test_base_path)
+
+# Expectations for the `MISSING: <tool> (install: ...)` lines derive from the
+# product's own install_cmd (bin/fm-install-lib.sh) rather than re-spelling the
+# commands as literals. Those literals silently encoded a POSIX-only assumption:
+# on Windows every non-npm hint differs, so the fixture asserted commands bootstrap
+# would never emit there. The behavior under test is that a missing tool is
+# REPORTED - not what the platform-specific command happens to say.
+# shellcheck source=bin/fm-install-lib.sh
+. "$ROOT/bin/fm-install-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 
 # A fake toolchain where every required tool is present and gh is authenticated.
@@ -27,7 +36,7 @@ TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 make_fake_toolchain() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
-  fm_fake_exit0 "$fakebin" tmux node gh-axi chrome-devtools-axi lavish-axi
+  fm_fake_exit0 "$fakebin" tmux psmux node gh-axi chrome-devtools-axi lavish-axi
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = auth ] && [ "${2:-}" = status ]; then
@@ -204,11 +213,23 @@ run_bootstrap_timeout_case() {
 #   mode=exact -> output must equal <expect>
 #   mode=grep  -> output must contain <expect> (fixed string); <notcontains> must not appear
 test_bootstrap_reporting() {
-  local label lease tasks quota backend mode expect notcontains case_dir fakebin out n archive_body multi_id
+  local label lease tasks quota backend mode expect notcontains case_dir fakebin out n archive_body multi_id prefix rest tool suffix
   n=0
   while IFS='^' read -r label lease tasks quota backend mode expect notcontains; do
     [ -n "$label" ] || continue
     n=$((n + 1))
+    # The ROWS heredoc below is quoted (no expansion inside it), so a row that needs
+    # the platform's real install command carries an @INSTALL_CMD:<tool>@ placeholder,
+    # resolved here through the product's own install_cmd.
+    case "$expect" in
+      *"@INSTALL_CMD:"*)
+        prefix=${expect%%@INSTALL_CMD:*}
+        rest=${expect#*@INSTALL_CMD:}
+        tool=${rest%%@*}
+        suffix=${rest#*@}
+        expect="$prefix$(install_cmd "$tool")$suffix"
+        ;;
+    esac
     case_dir="$TMP_ROOT/case-$n"
     mkdir -p "$case_dir/home"
     if [ "$backend" != "-" ]; then
@@ -257,7 +278,7 @@ test_bootstrap_reporting() {
     esac
   done <<'ROWS'
 treehouse --lease support is accepted silently^1^0.1.1^1^manual^empty^^
-treehouse without --lease reports an upgrade, gh auth is fine^0^0.1.1^1^-^grep^MISSING: treehouse (install: curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh)^NEEDS_GH_AUTH
+treehouse without --lease reports an upgrade, gh auth is fine^0^0.1.1^1^-^grep^MISSING: treehouse (install: @INSTALL_CMD:treehouse@)^NEEDS_GH_AUTH
 compatible tasks-axi is reported available by default^1^0.1.1^1^-^exact^TASKS_AXI: available^
 missing tasks-axi is required by default^1^-^1^-^exact^MISSING: tasks-axi (install: npm install -g tasks-axi)^
 incompatible tasks-axi is required by default^1^0.1.0^1^-^exact^MISSING: tasks-axi (install: npm install -g tasks-axi)^
@@ -272,7 +293,7 @@ ROWS
 
 test_no_mistakes_min_version() {
   local label version mode case_dir fakebin out missing n
-  missing='MISSING: no-mistakes (install: curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh)'
+  missing="MISSING: no-mistakes (install: $(install_cmd no-mistakes))"
   n=0
   while IFS='^' read -r label version mode; do
     [ -n "$label" ] || continue
@@ -322,14 +343,14 @@ SH
 
   out=$(PATH="$fakebin:$BASE_PATH" BASH_ENV="$bash_env" FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$case_dir/home" \
     FM_FAKE_TREEHOUSE_LEASE_HELP=1 "$ROOT/bin/fm-bootstrap.sh")
-  expected="MISSING: git (install: brew install git  # or the platform's package manager)"
+  expected="MISSING: git (install: $(install_cmd git))"
   [ "$out" = "$expected" ] || fail "missing git should report the supported install instruction, got: $out"
   pass "bootstrap requires git with an install instruction"
 }
 
 test_orca_backend_gates_orca_tool_only_when_selected() {
   local case_dir fakebin out missing_orca
-  missing_orca="MISSING: orca (install: brew install orca  # or the platform's package manager)"
+  missing_orca="MISSING: orca (install: $(install_cmd orca))"
 
   case_dir="$TMP_ROOT/orca-backend-selected"
   mkdir -p "$case_dir/home/config"

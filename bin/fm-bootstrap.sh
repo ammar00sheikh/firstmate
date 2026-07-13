@@ -309,41 +309,11 @@ secondmate_liveness_sweep() {
   return 0
 }
 
-# fm_is_windows: Git Bash / MSYS2 / Cygwin. The install hints differ there for
-# every non-npm tool: there is no brew, and BOTH Go installers below (treehouse,
-# no-mistakes) hard-refuse Windows in their `uname` case (`darwin|linux)`) even
-# though both projects DO publish working windows-amd64 release archives. The
-# installer is the gap, not the tool - so on Windows we point at the release asset
-# directly rather than at a shell installer that will exit before downloading it.
-fm_is_windows() {
-  case "$(uname -s 2>/dev/null)" in
-    MINGW*|MSYS*|CYGWIN*) return 0 ;;
-  esac
-  return 1
-}
-
-install_cmd() {
-  if fm_is_windows; then
-    case "$1" in
-      psmux) echo "choco install psmux" ;;
-      node|git|gh|curl|jq) echo "choco install $1" ;;
-      treehouse) echo "download the windows-amd64.zip from https://github.com/kunchenguid/treehouse/releases/latest and put treehouse.exe on PATH  # its install.sh refuses Windows" ;;
-      no-mistakes) echo "download the windows-amd64.zip from https://github.com/kunchenguid/no-mistakes/releases/latest and put no-mistakes.exe on PATH  # its install.sh refuses Windows" ;;
-      gh-axi|chrome-devtools-axi|lavish-axi|flutter-axi) echo "npm install -g $1 && $1 setup hooks" ;;
-      tasks-axi|quota-axi) echo "npm install -g $1" ;;
-      *) return 1 ;;
-    esac
-    return 0
-  fi
-  case "$1" in
-    tmux|node|git|gh|curl|jq|orca) echo "brew install $1  # or the platform's package manager" ;;
-    treehouse) echo "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh" ;;
-    no-mistakes) echo "curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh" ;;
-    gh-axi|chrome-devtools-axi|lavish-axi|flutter-axi) echo "npm install -g $1 && $1 setup hooks" ;;
-    tasks-axi|quota-axi) echo "npm install -g $1" ;;
-    *) return 1 ;;
-  esac
-}
+# install_cmd and fm_is_windows are owned by bin/fm-install-lib.sh, so this script
+# and tests/fm-bootstrap.test.sh (which asserts the exact `MISSING: <tool>
+# (install: ...)` line) cannot disagree about what the install command IS.
+# shellcheck source=bin/fm-install-lib.sh
+. "$SCRIPT_DIR/fm-install-lib.sh"
 
 # flutter-axi is required only for a fleet that actually ships Flutter, mirroring
 # how jq is required only when config/crew-dispatch.json exists: a project registry

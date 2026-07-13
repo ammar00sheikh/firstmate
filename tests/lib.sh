@@ -73,6 +73,37 @@ fm_test_tmproot() {
 # shadow real tools with stubs. fm_fake_exit0 drops trivial exit-0 stubs for the
 # named tools into a fakebin dir.
 
+# fm_test_base_path: the minimal REAL PATH a fixture keeps behind its fakebin, so
+# that only the tools a test deliberately stubs are faked and everything else is
+# genuinely resolved.
+#
+# The POSIX list alone is wrong on MSYS/Git Bash: git and curl live in /mingw64/bin
+# and node under /c/Program Files/nodejs, NOT /usr/bin. With only the POSIX dirs,
+# `command -v git` fails inside the fixture and bootstrap correctly reports a
+# genuinely-installed tool as `MISSING: git` - a fixture bug that looks exactly like
+# a product bug. So on Windows the real directories of the unstubbed core tools are
+# appended. FM_TEST_BASE_PATH still overrides everything, unchanged.
+fm_test_base_path() {
+  local base="/usr/bin:/bin:/usr/sbin:/sbin" t d
+  if [ -n "${FM_TEST_BASE_PATH:-}" ]; then
+    printf '%s' "$FM_TEST_BASE_PATH"
+    return 0
+  fi
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+      for t in git curl node; do
+        d=$(command -v "$t" 2>/dev/null) || continue
+        d=$(dirname "$d")
+        case ":$base:" in
+          *":$d:"*) ;;
+          *) base="$base:$d" ;;
+        esac
+      done
+      ;;
+  esac
+  printf '%s' "$base"
+}
+
 fm_fakebin() {
   local dir=$1 fakebin="$1/fakebin"
   mkdir -p "$fakebin"

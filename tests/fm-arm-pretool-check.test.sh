@@ -370,7 +370,7 @@ test_failopen_garbage_stdin() {
 }
 
 test_failopen_missing_jq() {
-  local dir fakebin rc real
+  local dir fakebin rc rpath
   dir=$(fm_test_tmproot fm-arm-pretool-check)
   fakebin="$dir/fakebin"
   mkdir -p "$fakebin"
@@ -391,15 +391,18 @@ test_failopen_missing_jq() {
 }
 
 test_failopen_missing_node() {
-  local dir fakebin rc real tool
+  local dir fakebin rc rpath tool
   dir=$(fm_test_tmproot fm-arm-pretool-node)
   fakebin="$dir/fakebin"
   mkdir -p "$fakebin"
   for tool in bash dirname; do
-    real=$(command -v "$tool")
-    ln -sf "$real" "$fakebin/$tool"
+    fm_link_tool "$fakebin" "$tool" || continue
   done
-  PATH="$fakebin" "$CHECK" --command 'bin/fm-watch-arm.sh &' >/dev/null 2>&1
+  # Same reason as the missing-jq case above: a fakebin-only PATH has no working bash on
+  # Windows, so the hook dies with 127 before it can fail open and the fixture reads that
+  # as a crash-deny. Keep node - the thing under test - genuinely absent instead.
+  rpath=$(fm_restricted_path "$fakebin" node bash dirname)     || { pass "missing-node fail-open needs a PATH with the core tools but without node; this host cannot build one, skipping"; return; }
+  PATH="$rpath" "$CHECK" --command 'bin/fm-watch-arm.sh &' >/dev/null 2>&1
   rc=$?
   [ "$rc" -eq 0 ] || fail "missing node must fail open (exit 0), got exit $rc"
   pass "fail-open: missing classifier runtime"
@@ -510,7 +513,11 @@ test_opencode_pretool_plugin_wired() {
   assert_contains "$content" 'tool.execute.before' "opencode pretool plugin must hook tool.execute.before"
   assert_contains "$content" 'fm-arm-pretool-check.sh' "opencode pretool plugin must invoke the shared checker"
   assert_contains "$content" 'const command = output?.args?.command;' "opencode must extract output.args.command exactly"
-  assert_contains "$content" '["--command", command]' "opencode must forward the exact command as one CLI argument"
+  # The checker is spawned THROUGH bash (node's spawn() cannot run a shebang script on
+  # Windows), so the script path leads the argv array. What this case actually guards is
+  # unchanged: the command is forwarded as ONE argument after --command, never re-quoted
+  # into a shell string.
+  assert_contains "$content" 'runProcess("bash", [`${root}/bin/fm-arm-pretool-check.sh`, "--command", command])' "opencode must forward the exact command as one CLI argument, through bash"
   assert_contains "$content" 'if (result.code !== 2) return;' "opencode must throw only for checker exit 2"
   assert_contains "$content" 'throw new Error' "opencode pretool plugin must throw to block the tool call"
   pass ".opencode primary plugin: tool.execute.before invokes the shared checker and blocks by throwing"

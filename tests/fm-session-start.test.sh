@@ -104,39 +104,21 @@ make_fake_ps_harness() {
   printf '%s\n' "$harness" > "$fakebin/.harness-name"
 }
 
+# Declare a tree whose HARNESS IS AN ANCESTOR at exactly <holder-pid>, so the pid the
+# lock records is the pid the loaded marker was written with. That identity is the whole
+# point of these cases, so the harness cannot just be "the walking process".
+#
+# This used to shadow `ps` on PATH, answering comm/args for the holder and `ppid=` for
+# everyone else. Nothing shells out to `ps` any more - MSYS has no `ps -o` at all - so
+# the shadow never ran. FM_PS_FAKE_TABLE states the same two facts through fm-ps-lib's
+# own seam: every process here is a plain shell whose parent is the holder (the `*`
+# row), and the holder itself is pi (the exact row, which wins over `*`).
 make_fake_ps_pi_holder() {
   local fakebin=$1 holder_pid=$2
-  cat > "$fakebin/ps" <<SH
-#!/usr/bin/env bash
-set -u
-pid=""
-prev=""
-for arg in "\$@"; do
-  [ "\$prev" = "-p" ] && pid="\$arg"
-  prev="\$arg"
-done
-case "\$*" in
-  *"comm="*)
-    if [ "\$pid" = "$holder_pid" ]; then
-      printf '/usr/local/bin/pi\n'
-    else
-      printf '/bin/zsh\n'
-    fi
-    exit 0
-    ;;
-  *"args="*)
-    if [ "\$pid" = "$holder_pid" ]; then
-      printf 'pi\n'
-    else
-      printf 'zsh\n'
-    fi
-    exit 0
-    ;;
-  *"ppid="*) printf '%s\n' "$holder_pid"; exit 0 ;;
-esac
-exit 1
-SH
-  chmod +x "$fakebin/ps"
+  FM_PS_FAKE_TABLE=$(printf '*\t/bin/zsh\tzsh\t%s\n%s\t/usr/local/bin/pi\tpi' \
+    "$holder_pid" "$holder_pid")
+  export FM_PS_FAKE_TABLE
+  printf '%s\n' pi > "$fakebin/.harness-name"
 }
 
 # make_fake_tmux <fakebin> <live-target>: display-message succeeds only for

@@ -28,6 +28,12 @@
 # The declared inheritable set (space-separated, config-dir-relative item paths).
 # Extend here to inherit more of the primary's local config; override via the
 # environment only in tests. Items must not contain whitespace.
+# fm_path_posix (below) normalizes git's native-path answers into the MSYS domain.
+if ! declare -F fm_path_posix >/dev/null 2>&1; then
+  # shellcheck source=bin/fm-path-lib.sh disable=SC1091
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-path-lib.sh"
+fi
+
 FM_INHERITABLE_CONFIG="${FM_INHERITABLE_CONFIG:-crew-dispatch.json crew-harness backlog-backend}"
 
 copy_inheritable_file() {
@@ -64,6 +70,13 @@ destination_allows_inherited_item() {
     return 0
   fi
   top=$(git -C "$dest_parent_abs" rev-parse --show-toplevel 2>/dev/null) || return 1
+  # git is a NATIVE Windows binary, so --show-toplevel answers in the native path
+  # domain (C:/Users/...) while pwd -P answers in the MSYS domain (/tmp/...). The
+  # containment test below compares the two, so without this normalization it can
+  # never match: every inheritable item is refused as "not gitignored" and the
+  # primary's crew-harness, crew-dispatch, and backlog-backend silently never reach
+  # any secondmate home. fm_path_posix is identity off Windows.
+  top=$(fm_path_posix "$top")
   dest_path="$dest_parent_abs/$dest_name/$item"
   case "$dest_path" in
     "$top"/*) rel_path=${dest_path#"$top"/} ;;

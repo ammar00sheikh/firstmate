@@ -32,6 +32,8 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-path-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-path-lib.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
@@ -435,6 +437,19 @@ normalize_origin_url() {
     file://*|*://*)
       printf '%s\n' "$url"
       return
+      ;;
+    [A-Za-z]:[/\\]*)
+      # A Windows NATIVE absolute path, not an scp-style host:path remote. git is a
+      # native binary, so `remote get-url` answers C:/Users/... - and the scp check
+      # below reads the drive letter as a HOSTNAME and hands the path back verbatim.
+      # The source's relative origin still canonicalizes to an MSYS path, so the two
+      # sides of every origin comparison land in different path domains and a RESEED of
+      # an existing home fails with an origin mismatch that is not real.
+      #
+      # Translate into the MSYS domain rather than just falling through: a native path
+      # is not absolute to canonical_path_for_check (it does not start with /), so it
+      # would be treated as RELATIVE and glued onto the repo dir.
+      url=$(fm_path_posix "$url")
       ;;
     *:*)
       prefix=${url%%:*}

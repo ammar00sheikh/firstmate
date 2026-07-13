@@ -76,6 +76,24 @@ wait_numeric_file() {
   return 1
 }
 
+# Wait for a file to hold an exact value. An ABSORB leaves no wake to wait on - the
+# only evidence it happened is the suppressor it advances - so a test cannot poll for
+# a surfaced reason and must poll for the write itself. wait_live only proves the
+# watcher is still alive, not that it has reached its first decision yet: on Windows
+# that takes ~6.3s (process spawns are far dearer than on Unix), well past wait_live's
+# 3s, so asserting the suppressor right after it raced the watcher and read an empty
+# file. Waiting longer cannot mask a failure to absorb; the "nothing surfaced" checks
+# around this one still hold, and a surfaced wake would fail them however long we wait.
+wait_file_equals() {
+  local file=$1 expected=$2 limit=${3:-$WATCH_EXIT_TICKS} i=0
+  while [ "$i" -lt "$limit" ]; do
+    [ "$(cat "$file" 2>/dev/null || true)" = "$expected" ] && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # Portable mtime in epoch seconds. Platform-detected, never the `stat -f || stat -c`
 # fallback (which writes a partial filesystem dump on Linux; see fm-watch.sh).
 file_mtime() {
@@ -422,8 +440,8 @@ test_stale_terminal_status_overridden_by_active_run() {
   fi
   [ ! -s "$out" ] || fail "the overridden stale terminal status printed a wake reason during absorb"
   [ ! -s "$state/.wake-queue" ] || fail "the overridden stale terminal status enqueued a wake during absorb"
-  [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$pane_hash" ] || fail "stale suppressor not advanced on absorb"
-  [ -s "$state/.stale-since-$key" ] || fail "stale-since escalation timer was not recorded on absorb"
+  wait_file_equals "$state/.stale-$key" "$pane_hash" || fail "stale suppressor not advanced on absorb"
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS" || fail "stale-since escalation timer was not recorded on absorb"
   [ ! -e "$state/.hb-surfaced-validating" ] || fail "an absorbed wake must not mark the status line as surfaced"
   reap "$pid"
 
@@ -475,8 +493,8 @@ test_nonterminal_stale_provably_working_absorbed_then_escalated() {
   fi
   [ ! -s "$out" ] || fail "fresh provably-working stale printed a wake reason during absorb"
   [ ! -s "$state/.wake-queue" ] || fail "fresh provably-working stale enqueued a wake during absorb"
-  [ "$(cat "$state/.stale-$key" 2>/dev/null || true)" = "$pane_hash" ] || fail "stale suppressor not advanced on absorb"
-  [ -s "$state/.stale-since-$key" ] || fail "stale-since escalation timer was not recorded on absorb"
+  wait_file_equals "$state/.stale-$key" "$pane_hash" || fail "stale suppressor not advanced on absorb"
+  wait_numeric_file "$state/.stale-since-$key" "$WATCH_EXIT_TICKS" || fail "stale-since escalation timer was not recorded on absorb"
   reap "$pid"
 
   # Phase B: backdate the idle timer past the threshold; the next run escalates.

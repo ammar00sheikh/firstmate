@@ -526,6 +526,17 @@ test_home_seed_refuses_projectless_home_with_uninspectable_projects() {
   mark_firstmate_home "$sub"
   fm_git_init_commit "$sub/projects/hidden-clone"
   chmod 311 "$sub/projects"
+  # An UNLISTABLE DIRECTORY cannot be constructed on Windows. NTFS permissions are
+  # ACL-based and MSYS's chmod only approximates them, so `chmod 311` does not stop the
+  # owner listing the directory (and an icacls deny does not bite an Administrator
+  # either). The probe below states that as a fact about the host rather than asserting
+  # a refusal the platform cannot provoke. Same precedent as fm-daemon's
+  # unwritable-state-dir case.
+  if ls "$sub/projects" >/dev/null 2>&1; then
+    chmod 700 "$sub/projects"
+    pass "uninspectable-projects refusal needs a directory the owner cannot list; this host's chmod cannot make one (NTFS ACLs), skipping"
+    return
+  fi
 
   if FM_HOME="$home" FM_SECONDMATE_CHARTER='firstmate self-development' \
     FM_SECONDMATE_SCOPE='firstmate repo work' \
@@ -624,6 +635,15 @@ test_home_seed_refuses_projectless_home_with_uninspectable_registry() {
   printf '%s\n' '- hidden-registry [direct-PR] - retained project entry (added 2026-06-22)' > "$sub/data/projects.md"
   registry_before=$(cat "$sub/data/projects.md")
   chmod 000 "$sub/data/projects.md"
+  # Same host limitation as the uninspectable-projects case above: NTFS is ACL-based and
+  # an Administrator reads its own file regardless of the mode bits MSYS's chmod sets,
+  # so `chmod 000` does not make this registry unreadable and the refusal cannot be
+  # provoked here. State that as a fact about the host rather than asserting it.
+  if [ -r "$sub/data/projects.md" ] && cat "$sub/data/projects.md" >/dev/null 2>&1; then
+    chmod 600 "$sub/data/projects.md"
+    pass "uninspectable-registry refusal needs a file the owner cannot read; this host's chmod cannot make one (NTFS ACLs), skipping"
+    return
+  fi
 
   if FM_HOME="$home" FM_SECONDMATE_CHARTER='firstmate self-development' \
     FM_SECONDMATE_SCOPE='firstmate repo work' \
@@ -948,7 +968,11 @@ test_home_seed_resolves_relative_source_origins() {
   expected=$(cd "$home/remotes/relative-alpha.git" && pwd -P)
   printf '%s\n' "$out" | grep -F "home=$subhome_abs" >/dev/null || fail "seed did not report relative-origin subhome"
   [ -d "$subhome/projects/alpha/.git" ] || fail "relative source origin was not cloned"
-  actual=$(git -C "$subhome/projects/alpha" remote get-url origin)
+  # git is a native binary and answers with a native path (C:/Users/...), while
+  # $expected comes from pwd -P and is MSYS (/tmp/...). Resolve the origin the same way
+  # the expectation was built, so this compares LOCATIONS and not spellings - the
+  # assertion is that origin points at the resolved bare repo, not how it is written.
+  actual=$(cd "$(git -C "$subhome/projects/alpha" remote get-url origin)" && pwd -P)
   [ "$actual" = "$expected" ] || fail "relative source origin was not cloned through the resolved path"
   FM_HOME="$home" "$ROOT/bin/fm-home-seed.sh" design "$subhome" alpha >/dev/null \
     || fail "relative source origin did not compare equal on reseed"

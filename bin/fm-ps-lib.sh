@@ -58,8 +58,15 @@ fm_ps_is_windows() {
 
 # --- test seam ---------------------------------------------------------------
 #
-# FM_PS_FAKE_TABLE: TSV rows `<pid>\t<comm>\t<args>`. When set, these answer for
-# any pid listed, on EVERY platform, ahead of the OS.
+# FM_PS_FAKE_TABLE: TSV rows `<pid>\t<comm>\t<args>[\t<ppid>]`. When set, these answer
+# for any pid listed, on EVERY platform, ahead of the OS.
+#
+# The optional 4th column is a fake PPID. Without it a row is a leaf and the walk stops
+# there, which is all a `*` row ("this whole tree is pi") needs. With it a fixture can
+# declare a real ANCESTOR CHAIN - what the `ps` shadow expressed by answering `ppid=` -
+# so a test can put the harness at a specific pid one hop UP, rather than at the
+# walking process itself. That distinction matters whenever the pid is the thing under
+# test, as in the session-start Pi loaded-marker check (marker pid == lock pid).
 #
 # This exists because the library, not the OS, is now the seam. Tests used to fake
 # a process by shadowing `ps` on PATH, which silently stopped working the moment a
@@ -71,7 +78,7 @@ FM_PS_FAKE_TABLE="${FM_PS_FAKE_TABLE:-}"
 # A pid of `*` matches ANY process. That is not a shortcut: the `ps` shadow this seam
 # replaces answered for every pid it was asked about, so a fixture saying "this whole
 # process tree is pi" needs the same reach. An exact pid still wins over `*`.
-fm_ps_fake_field() {  # <pid> <field: 2=comm 3=args>
+fm_ps_fake_field() {  # <pid> <field: 2=comm 3=args 4=ppid>
   [ -n "$FM_PS_FAKE_TABLE" ] || return 1
   printf '%s\n' "$FM_PS_FAKE_TABLE" \
     | awk -F'\t' -v p="$1" -v f="$2" '
@@ -305,12 +312,21 @@ fm_ps_ancestry() {  # [start-pid] [max-hops]
   TAB=$(printf '\t')
 
   # The test seam short-circuits the whole walk. A fixture that declares what this
-  # process tree LOOKS like (typically a `*` row: "everything here is pi") has said
-  # everything the walk exists to discover, and there is nothing left to climb - which
-  # is exactly what the `ps` shadow it replaces used to do.
+  # process tree LOOKS like has said everything the walk exists to discover, so the OS
+  # is never consulted. A row with no ppid column is a leaf and ends the walk - that is
+  # the `*` row case ("everything here is pi"), the same reach the `ps` shadow had. A
+  # row WITH a ppid keeps climbing through the faked chain, so a fixture can place the
+  # harness at a specific ancestor pid.
   if comm=$(fm_ps_fake_field "$pid" 2); then
-    args=$(fm_ps_fake_field "$pid" 3) || args=""
-    printf '%s\t%s\t%s\n' "$pid" "$(basename "$comm")" "$args"
+    while [ "$hops" -lt "$max" ]; do
+      args=$(fm_ps_fake_field "$pid" 3) || args=""
+      printf '%s\t%s\t%s\n' "$pid" "$(basename "$comm")" "$args"
+      ppid=$(fm_ps_fake_field "$pid" 4) || ppid=""
+      [ -n "$ppid" ] && [ "$ppid" != "$pid" ] || return 0
+      comm=$(fm_ps_fake_field "$ppid" 2) || return 0
+      pid=$ppid
+      hops=$((hops + 1))
+    done
     return 0
   fi
 

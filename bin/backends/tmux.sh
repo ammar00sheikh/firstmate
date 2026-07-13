@@ -33,16 +33,16 @@
 #   - a DEAD target likewise resolves to the ACTIVE window, so a send to a
 #     torn-down task would be typed into another crewmate's pane, or firstmate's own.
 #
-# bin/backends/psmux.sh exists precisely to hold those guards. Failing loudly here
-# is the only safe answer: silently doing the wrong thing is what this whole port
-# has been about.
+# bin/backends/psmux.sh exists precisely to hold those guards, and psmux is the
+# PLATFORM DEFAULT on Windows (fm_backend_platform_default), so nothing reaches this
+# adapter there by accident - only an explicit --backend tmux / FM_BACKEND / config
+# does. That is a deliberate choice, so this WARNS rather than refuses: refusing
+# outright would also break every caller that legitimately drives this adapter against
+# a tmux it fully controls (the test fixtures fake the binary), and a guard that
+# blocks honest callers to stop a dishonest one is not a good trade.
 case "$(uname -s 2>/dev/null)" in
   MINGW*|MSYS*|CYGWIN*)
-    echo "error: the tmux backend cannot run on Windows - there is no native tmux, and the 'tmux' on PATH is psmux's alias for the same binary, which this adapter's window-id and dead-target assumptions do not hold for. Use the psmux backend (it is the platform default; see docs/psmux-backend.md)." >&2
-    # This file is only ever SOURCED (via fm_backend_source), so `return` is the
-    # real exit; the `exit` is the standalone-execution backstop.
-    # shellcheck disable=SC2317
-    return 1 2>/dev/null || exit 1
+    echo "WARNING: the tmux backend was selected on Windows, where there is no native tmux - the 'tmux' on PATH is psmux's alias for the SAME binary. This adapter's window-id and dead-target assumptions do not hold for psmux: 'new-window -P -F' returns an EMPTY id there, and an empty or dead target silently resolves to whatever pane is ACTIVE, so a send meant for one task can land in another. Use --backend psmux (the platform default; see docs/psmux-backend.md)." >&2
     ;;
 esac
 

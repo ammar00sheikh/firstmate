@@ -358,6 +358,35 @@ no_mistakes_version_parts() {
   printf '%s\n' "$output" | sed -nE 's/.*[vV]?([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p' | head -n 1
 }
 
+# The harness integrations under .pi/extensions/ are TypeScript, and node can only
+# import a .ts file once type-stripping exists: added in 22.6 behind a flag, ON BY
+# DEFAULT from 22.18. Below that, `import`ing a Pi extension dies outright with
+# ERR_UNKNOWN_FILE_EXTENSION, so the turn-end guard and the watcher extension do not
+# merely misbehave - they never load at all.
+#
+# node was previously only checked for EXISTENCE, so a fatally old one passed bootstrap
+# silently and surfaced later as several unrelated-looking broken integrations. It is
+# a version gate now, for the same reason no-mistakes and tasks-axi have one.
+NODE_MIN_MAJOR=22
+NODE_MIN_MINOR=18
+
+node_version_parts() {
+  local output
+  command -v node >/dev/null 2>&1 || return 1
+  output=$(node --version 2>/dev/null) || return 1
+  printf '%s\n' "$output" | sed -nE 's/^[vV]?([0-9]+)\.([0-9]+)\..*/\1 \2/p' | head -n 1
+}
+
+node_compatible() {
+  local parts major minor extra
+  parts=$(node_version_parts) || return 1
+  IFS=' ' read -r major minor extra <<< "$parts"
+  [ -n "$major" ] && [ -n "$minor" ] && [ -z "$extra" ] || return 1
+  [ "$major" -gt "$NODE_MIN_MAJOR" ] && return 0
+  [ "$major" -eq "$NODE_MIN_MAJOR" ] || return 1
+  [ "$minor" -ge "$NODE_MIN_MINOR" ]
+}
+
 no_mistakes_compatible() {
   local parts major minor patch extra
   parts=$(no_mistakes_version_parts) || return 1
@@ -578,6 +607,9 @@ for t in $TOOLS; do
 done
 if command -v treehouse >/dev/null 2>&1 && ! treehouse_supports_lease; then
   echo "MISSING: treehouse (install: $(install_cmd treehouse))"
+fi
+if command -v node >/dev/null 2>&1 && ! node_compatible; then
+  echo "MISSING: node (install: $(install_cmd node))"
 fi
 if command -v no-mistakes >/dev/null 2>&1 && ! no_mistakes_compatible; then
   echo "MISSING: no-mistakes (install: $(install_cmd no-mistakes))"

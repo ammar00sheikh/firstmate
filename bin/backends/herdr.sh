@@ -729,7 +729,17 @@ FM_BACKEND_HERDR_IDLE_RE=${FM_BACKEND_HERDR_IDLE_RE:-'^Type a message\.\.\.$'}
 # Known bare (unbordered) prompt glyphs a composer row may start with: ❯
 # (claude) and › (codex) only. Generic shell-style glyphs > $ % # are still
 # recognized after a bordered composer row has already been structurally found.
-FM_BACKEND_HERDR_BARE_PROMPT_RE=${FM_BACKEND_HERDR_BARE_PROMPT_RE:-'^[❯›]'}
+#
+# ALTERNATION, not a bracket expression. A bracket expression over multibyte
+# characters degenerates into a set of their BYTES in the C locale - and Git Bash
+# starts with LANG unset, so that is the locale we actually run in. `[❯›]` becomes
+# the byte set {e2,9d,af,80,ba}, and EVERY box-drawing glyph starts with e2: the
+# composer's own bottom border `╰──── Composer ────╯` (e2 95 b0 ...) matched as a
+# "bare prompt". Being the bottom-most match it won the scan, so the border itself
+# became the composer content and an IDLE composer read as `pending` - the one state
+# the daemon refuses to inject into. Alternation matches each glyph's full byte
+# sequence, so it is correct in any locale.
+FM_BACKEND_HERDR_BARE_PROMPT_RE=${FM_BACKEND_HERDR_BARE_PROMPT_RE:-'^(❯|›)'}
 
 fm_backend_herdr_composer_state() {  # <target> -> empty|pending|unknown
   local target=$1 cap line trimmed found=0 shape="" raw_match="" bordered=0 stripped

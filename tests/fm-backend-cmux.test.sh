@@ -8,6 +8,12 @@
 # faked). The real-binary smoke test lives in
 # tests/fm-backend-cmux-smoke.test.sh, gated on the cmux binary actually
 # being installed and reachable.
+# Each case sources the adapter through bin/fm-jq-lib.sh, exactly as production does:
+# bin/fm-backend.sh sources fm-jq-lib.sh BEFORE the backend, so every jq call inside an
+# adapter goes through the shim. jq on Windows is a native binary that writes CRLF, so a
+# raw jq leaves a trailing CR on every value it emits: a tab id then matches no pane, and
+# create_task wrongly reports the tab already exists. Sourcing the adapter ALONE
+# reproduces a load order that never happens in the product.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -159,7 +165,7 @@ test_version_check_accepts_current_version() {
   dir="$TMP_ROOT/version-ok"; mkdir -p "$dir/responses"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_VERSION=0.64.17 \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT"
   status=$?
   expect_code 0 "$status" "version_check should accept 0.64.17 (the verified minimum)"
   pass "fm_backend_cmux_version_check: accepts the verified minimum (0.64.17)"
@@ -170,7 +176,7 @@ test_version_check_accepts_newer_version() {
   dir="$TMP_ROOT/version-newer"; mkdir -p "$dir/responses"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_VERSION=0.70.0 \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT"
   status=$?
   expect_code 0 "$status" "version_check should accept a newer minor (0.70.0)"
   pass "fm_backend_cmux_version_check: accepts a newer version (0.70.0)"
@@ -181,7 +187,7 @@ test_version_check_refuses_old_version() {
   dir="$TMP_ROOT/version-old"; mkdir -p "$dir/responses"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_VERSION=0.50.0 \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT" 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "version_check should refuse 0.50.0 (below the 0.64 minimum)"
   assert_contains "$out" "0.50.0" "version_check error did not name the rejected version"
@@ -196,7 +202,7 @@ test_version_check_refuses_missing_cmux() {
   # where cmux really is installed at the real bundle path, which the plain
   # PATH-emptying above would not hide.
   out=$( PATH="$dir/empty-fakebin:/usr/bin:/bin" FM_BACKEND_CMUX_BUNDLE_BIN="$dir/no-such-cmux" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_version_check' "$ROOT" 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "version_check should refuse when cmux is not installed"
   assert_contains "$out" "not found" "version_check did not report cmux as missing"
@@ -209,7 +215,7 @@ test_password_reads_from_config_file() {
   local dir out
   dir="$TMP_ROOT/password-file"; mkdir -p "$dir/config"
   printf 'sekret-pw\n' > "$dir/config/cmux-socket-password"
-  out=$( FM_HOME="$dir" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
+  out=$( FM_HOME="$dir" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
   [ "$out" = "sekret-pw" ] || fail "password should be read from config/cmux-socket-password, got '$out'"
   pass "fm_backend_cmux_password: reads the first non-empty line of config/cmux-socket-password"
 }
@@ -218,7 +224,7 @@ test_password_preserves_config_file_whitespace() {
   local dir out
   dir="$TMP_ROOT/password-file-whitespace"; mkdir -p "$dir/config"
   printf '\nsek ret\t pw  \n' > "$dir/config/cmux-socket-password"
-  out=$( FM_HOME="$dir" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
+  out=$( FM_HOME="$dir" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
   [ "$out" = $'sek ret\t pw  ' ] || fail "password should preserve spaces and tabs from config/cmux-socket-password, got '$out'"
   pass "fm_backend_cmux_password: preserves spaces and tabs in config/cmux-socket-password"
 }
@@ -229,7 +235,7 @@ test_password_respects_config_override() {
   mkdir -p "$home_cfg" "$override_cfg"
   printf 'home-pw\n' > "$home_cfg/cmux-socket-password"
   printf 'override-pw\n' > "$override_cfg/cmux-socket-password"
-  out=$( FM_HOME="$dir/home" FM_CONFIG_OVERRIDE="$override_cfg" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
+  out=$( FM_HOME="$dir/home" FM_CONFIG_OVERRIDE="$override_cfg" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
   [ "$out" = "override-pw" ] || fail "password should be read from FM_CONFIG_OVERRIDE, got '$out'"
   pass "fm_backend_cmux_password: respects FM_CONFIG_OVERRIDE"
 }
@@ -237,7 +243,7 @@ test_password_respects_config_override() {
 test_password_empty_when_config_absent() {
   local dir out
   dir="$TMP_ROOT/password-absent"; mkdir -p "$dir/config"
-  out=$( FM_HOME="$dir" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
+  out=$( FM_HOME="$dir" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_password' "$ROOT" )
   [ -z "$out" ] || fail "password should be empty when config/cmux-socket-password is absent, got '$out'"
   pass "fm_backend_cmux_password: empty when config/cmux-socket-password is absent"
 }
@@ -248,7 +254,7 @@ test_cli_exports_password_only_when_configured() {
   printf 'sekret-pw\n' > "$dir/config/cmux-socket-password"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_HOME="$dir" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_cli ping' "$ROOT" >/dev/null
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_cli ping' "$ROOT" >/dev/null
   assert_contains "$(cat "$dir/log")" "CMUX_SOCKET_PASSWORD=sekret-pw" \
     "fm_backend_cmux_cli did not export the configured password"
   pass "fm_backend_cmux_cli: exports CMUX_SOCKET_PASSWORD when config/cmux-socket-password is set"
@@ -280,7 +286,7 @@ test_scoped_title_uses_primary_home_label() {
   local dir out expected
   dir="$TMP_ROOT/scoped-title-primary"; mkdir -p "$dir"
   expected=$(cmux_expected_scoped_title fm-task1 "$dir")
-  out=$( FM_HOME="$dir" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
+  out=$( FM_HOME="$dir" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
   [ "$out" = "$expected" ] || fail "primary scoped title should be $expected, got '$out'"
   pass "fm_backend_cmux_scoped_title: scopes a primary task title with firstmate plus root hash"
 }
@@ -290,7 +296,7 @@ test_scoped_title_uses_secondmate_home_label() {
   dir="$TMP_ROOT/scoped-title-secondmate"; mkdir -p "$dir"
   printf 'sm-one\n' > "$dir/.fm-secondmate-home"
   expected=$(cmux_expected_scoped_title fm-task1 "$dir")
-  out=$( FM_HOME="$dir" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
+  out=$( FM_HOME="$dir" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
   [ "$out" = "$expected" ] || fail "secondmate scoped title should be $expected, got '$out'"
   pass "fm_backend_cmux_scoped_title: scopes a secondmate task title with the home marker plus root hash"
 }
@@ -301,8 +307,8 @@ test_scoped_title_changes_with_root_path() {
   mkdir -p "$home" "$root_one" "$root_two"
   expected_one=$(cmux_expected_scoped_title fm-task1 "$home" "$root_one")
   expected_two=$(cmux_expected_scoped_title fm-task1 "$home" "$root_two")
-  out_one=$( FM_HOME="$home" FM_ROOT_OVERRIDE="$root_one" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
-  out_two=$( FM_HOME="$home" FM_ROOT_OVERRIDE="$root_two" bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
+  out_one=$( FM_HOME="$home" FM_ROOT_OVERRIDE="$root_one" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
+  out_two=$( FM_HOME="$home" FM_ROOT_OVERRIDE="$root_two" bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_scoped_title fm-task1' "$ROOT" )
   [ "$out_one" = "$expected_one" ] || fail "scoped title should include root-one hash as $expected_one, got '$out_one'"
   [ "$out_two" = "$expected_two" ] || fail "scoped title should include root-two hash as $expected_two, got '$out_two'"
   [ "$out_one" != "$out_two" ] || fail "scoped titles should differ for distinct FM_ROOT paths"
@@ -344,7 +350,7 @@ test_ping_state_ok() {
   dir="$TMP_ROOT/ping-ok"; mkdir -p "$dir/responses"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING=PONG \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
   [ "$out" = ok ] || fail "ping_state should report ok on PONG, got '$out'"
   pass "fm_backend_cmux_ping_state: reports 'ok' on PONG"
 }
@@ -355,7 +361,7 @@ test_ping_state_denied() {
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING_EXIT=1 \
     FM_CMUX_FAKE_PING="Error: ERROR: Access denied - only processes started inside cmux can connect" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
   [ "$out" = denied ] || fail "ping_state should report denied on the cmuxOnly rejection text, got '$out'"
   pass "fm_backend_cmux_ping_state: reports 'denied' when socketControlMode=cmuxOnly rejects the connection"
 }
@@ -366,7 +372,7 @@ test_ping_state_unauth() {
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING_EXIT=1 \
     FM_CMUX_FAKE_PING="Error: ERROR: Authentication required - send auth <password> first" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
   [ "$out" = unauth ] || fail "ping_state should report unauth when no password was presented, got '$out'"
   pass "fm_backend_cmux_ping_state: reports 'unauth' when password mode rejects a missing/wrong password"
 }
@@ -377,7 +383,7 @@ test_ping_state_invalid_password() {
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING_EXIT=1 \
     FM_CMUX_FAKE_PING="Error: ERROR: Invalid password" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
   [ "$out" = unauth ] || fail "ping_state should report unauth on the wrong-password rejection text, got '$out'"
   pass "fm_backend_cmux_ping_state: reports 'unauth' when password mode rejects a wrong password (Invalid password)"
 }
@@ -388,7 +394,7 @@ test_ping_state_down() {
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING_EXIT=1 \
     FM_CMUX_FAKE_PING="Error: Socket not found at /Users/x/.local/state/cmux/cmux.sock" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ping_state' "$ROOT" )
   [ "$out" = down ] || fail "ping_state should report down when the socket does not exist yet, got '$out'"
   pass "fm_backend_cmux_ping_state: reports 'down' when the app is not running yet"
 }
@@ -404,7 +410,7 @@ exit 1
 SH
   chmod +x "$fb/open"
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING=PONG \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ensure_running' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ensure_running' "$ROOT"
   status=$?
   expect_code 0 "$status" "ensure_running should succeed immediately when already reachable"
   pass "fm_backend_cmux_ensure_running: returns immediately when cmux is already reachable"
@@ -423,7 +429,7 @@ SH
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING_EXIT=1 \
     FM_CMUX_FAKE_PING="Error: ERROR: Access denied - only processes started inside cmux can connect" \
     FM_CMUX_LAUNCH_MARKER="$dir/launched" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ensure_running' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ensure_running' "$ROOT" 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "ensure_running should refuse when the socket is denied (relaunching cannot fix a config problem)"
   [ ! -f "$dir/launched" ] || fail "ensure_running should not attempt to launch cmux on a denied socket"
@@ -447,7 +453,7 @@ SH
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" FM_CMUX_FAKE_PING_EXIT=1 \
     FM_CMUX_FAKE_PING="Error: ERROR: Authentication required - send auth <password> first" \
     FM_CMUX_LAUNCH_MARKER="$dir/launched" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_ensure_running' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_ensure_running' "$ROOT" 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "ensure_running should refuse when the socket is unauthenticated (relaunching cannot fix a password problem)"
   [ ! -f "$dir/launched" ] || fail "ensure_running should not attempt to launch cmux on an unauthenticated socket"
@@ -466,7 +472,7 @@ test_create_task_refuses_duplicate_label() {
   cmux_workspace_list_response "$dir" 1 "aaaaaaaa-0000-0000-0000-000000000000" "$title"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-dup1 /tmp/proj' "$ROOT" 2>&1 )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-dup1 /tmp/proj' "$ROOT" 2>&1 )
   status=$?
   [ "$status" -ne 0 ] || fail "create_task should refuse an existing workspace title (cmux itself does not enforce uniqueness)"
   assert_contains "$out" "already exists" "create_task did not report the duplicate name"
@@ -486,7 +492,7 @@ test_create_task_creates_and_parses_ids() {
   cmux_panes_response "$dir" 4 "cccccccc-2222-2222-2222-222222222222"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-newtask /tmp/proj' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_create_task fm-newtask /tmp/proj' "$ROOT" )
   [ "$out" = "bbbbbbbb-1111-1111-1111-111111111111 cccccccc-2222-2222-2222-222222222222" ] \
     || fail "create_task should echo '<workspace_id> <surface_id>', got '$out'"
   assert_contains "$(cat "$dir/log")" $'\x1f''new-workspace'$'\x1f''--name'$'\x1f'"$title"$'\x1f''--cwd'$'\x1f''/tmp/proj' \
@@ -505,7 +511,7 @@ test_target_ready_fails_when_target_absent() {
   cmux_panes_empty_response "$dir" 1
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
   status=$?
   [ "$status" -ne 0 ] || fail "target_ready should fail when list-panes reports the surface not found"
   pass "fm_backend_cmux_target_ready: fails when the workspace/surface is not found (list-panes structural check)"
@@ -520,7 +526,7 @@ test_target_ready_checks_expected_label() {
   cmux_panes_response "$dir" 2 "bbbbbbbb-1111-1111-1111-111111111111"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
   expect_code 0 $? "target_ready should succeed when the workspace title matches the expected label"
   cmux_assert_call_order "$dir/log" $'\x1f''workspace'$'\x1f''list' $'\x1f''list-panes' \
     "target_ready did not check the label before list-panes"
@@ -533,7 +539,7 @@ test_target_ready_rejects_label_mismatch() {
   cmux_workspace_list_response "$dir" 1 "aaaaaaaa-0000-0000-0000-000000000000" "not-the-task"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_target_ready "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" fm-label' "$ROOT"
   status=$?
   [ "$status" -ne 0 ] || fail "target_ready should reject a workspace whose title does not match the expected label"
   assert_not_contains "$(cat "$dir/log")" $'\x1f''list-panes' \
@@ -550,7 +556,7 @@ test_capture_trims_locally() {
   cmux_read_screen_response "$dir" 2 $'line one\nline two\nline three\nline four'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_capture "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" 2' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_capture "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" 2' "$ROOT" )
   [ "$out" = $'line three\nline four' ] || fail "capture should trim to the last N lines locally, got '$out'"
   cmux_assert_call_order "$dir/log" $'\x1f''list-panes'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000' \
     $'\x1f''--scrollback' "capture did not verify readiness before the actual read"
@@ -566,7 +572,7 @@ test_capture_fails_when_read_screen_fails_empty() {
   printf '1' > "$dir/responses/2.exit"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_capture "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" 5' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_capture "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" 5' "$ROOT"
   status=$?
   [ "$status" -ne 0 ] || fail "capture should fail when read-screen exits nonzero with no stdout"
   assert_contains "$(cat "$dir/log")" $'\x1f''read-screen' \
@@ -581,7 +587,7 @@ test_capture_fails_when_target_not_ready() {
   cmux_panes_empty_response "$dir" 1
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_capture "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" 5' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_capture "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" 5' "$ROOT"
   status=$?
   [ "$status" -ne 0 ] || fail "capture should fail when the target is not ready"
   assert_not_contains "$(cat "$dir/log")" $'\x1f''--scrollback' \
@@ -598,7 +604,7 @@ test_send_key_normalizes_and_targets() {
   cmux_panes_response "$dir" 1 "bbbbbbbb-1111-1111-1111-111111111111"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_key "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" Escape' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_key "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" Escape' "$ROOT"
   expect_code 0 $? "send_key should succeed"
   assert_contains "$(cat "$dir/log")" $'\x1f''send-key'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000'$'\x1f''--surface'$'\x1f''bbbbbbbb-1111-1111-1111-111111111111'$'\x1f''escape' \
     "send_key did not normalize Escape to escape and target the explicit workspace/surface"
@@ -614,7 +620,7 @@ test_send_key_recovers_stale_target_by_label() {
   cmux_panes_response "$dir" 3 "dddddddd-3333-3333-3333-333333333333"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_key "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" Enter fm-label' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_key "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" Enter fm-label' "$ROOT"
   expect_code 0 $? "send_key should recover a stale cmux target when the expected label is live"
   assert_contains "$(cat "$dir/log")" $'\x1f''send-key'$'\x1f''--workspace'$'\x1f''cccccccc-2222-2222-2222-222222222222'$'\x1f''--surface'$'\x1f''dddddddd-3333-3333-3333-333333333333'$'\x1f''enter' \
     "send_key did not use the refreshed cmux workspace/surface ids"
@@ -630,7 +636,7 @@ test_send_literal_uses_separator_for_option_shaped_text() {
   cmux_panes_response "$dir" 1 "bbbbbbbb-1111-1111-1111-111111111111"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_literal "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "--help"' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_literal "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "--help"' "$ROOT"
   expect_code 0 $? "send_literal should succeed"
   assert_contains "$(cat "$dir/log")" $'\x1f''send'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000'$'\x1f''--surface'$'\x1f''bbbbbbbb-1111-1111-1111-111111111111'$'\x1f''--'$'\x1f''--help' \
     "send_literal did not call send with a -- separator before the literal payload"
@@ -660,7 +666,7 @@ test_current_path_probes_with_marker() {
   cmux_read_screen_response "$dir" 7 $'/tmp/proj\n❯ printf marker\n__FM_CMUX_CWD_BEGIN__\n/Users/kunchen/.treehouse/fake-worktree\n__FM_CMUX_CWD_END__\n/Users/kunchen/.treehouse/fake-worktree ❯'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_current_path "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_current_path "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   [ "$out" = "/Users/kunchen/.treehouse/fake-worktree" ] || fail "current_path should read only the marked cwd line, got '$out'"
   assert_contains "$(cat "$dir/log")" "__FM_CMUX_CWD_BEGIN__" "current_path did not send the cwd begin marker"
   assert_contains "$(cat "$dir/log")" "pwd;" "current_path did not send the pwd probe"
@@ -680,7 +686,7 @@ test_composer_state_bare_prompt_is_empty() {
   cmux_read_screen_response "$dir" 2 $'  ╭────────────────────────╮\n  │ ❯                      │\n  ╰──────── Composer ─────╯\n\n  Enter:send'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   [ "$out" = empty ] || fail "a bare prompt glyph should read as empty, got '$out'"
   pass "fm_backend_cmux_composer_state: a bare '❯' composer row reads empty"
 }
@@ -692,7 +698,7 @@ test_composer_state_ghost_placeholder_is_empty() {
   cmux_read_screen_response "$dir" 2 $'  ╭────────────────────────╮\n  │ ❯ Type a message...    │\n  ╰──────── Composer ─────╯'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   [ "$out" = empty ] || fail "the known ghost placeholder 'Type a message...' should read as empty, got '$out'"
   pass "fm_backend_cmux_composer_state: the ghost placeholder text reads empty, not pending"
 }
@@ -704,7 +710,7 @@ test_composer_state_real_text_is_pending() {
   cmux_read_screen_response "$dir" 2 $'  ╭────────────────────────╮\n  │ ❯ hello captain         │\n  ╰──────── Composer ─────╯\n\n  Enter:send'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   [ "$out" = pending ] || fail "real unsubmitted text should read as pending, got '$out'"
   pass "fm_backend_cmux_composer_state: real composer text reads pending"
 }
@@ -722,7 +728,7 @@ test_composer_state_popup_placeholder_fill_is_pending() {
   cmux_read_screen_response "$dir" 2 $'  ╭──────────────────────────────────────╮\n  │ ❯ /compact compaction instructions    │\n  ╰──────────────── Composer ─────────────╯\n\n  Enter:send'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   [ "$out" = pending ] || fail "a popup-close-with-placeholder-fill must still read as pending (not yet submitted), got '$out'"
   pass "fm_backend_cmux_composer_state: a slash-command popup's argument-hint placeholder still reads pending (the incident fix)"
 }
@@ -733,7 +739,7 @@ test_composer_state_unknown_on_capture_failure() {
   printf '1\n' > "$dir/responses/1.exit"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   status=$?
   [ "$status" -eq 0 ] || fail "composer_state should not itself fail the caller"
   [ "$out" = unknown ] || fail "an unreadable surface should read as unknown, got '$out'"
@@ -747,7 +753,7 @@ test_composer_state_unknown_when_no_composer_row_found() {
   cmux_read_screen_response "$dir" 2 'plain-shell-prompt$ '
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_composer_state "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT" )
   [ "$out" = unknown ] || fail "a capture with no recognizable composer row should read as unknown, got '$out'"
   pass "fm_backend_cmux_composer_state: reports unknown when no border-delimited composer row is found"
 }
@@ -769,7 +775,7 @@ test_send_text_submit_detects_landed_send() {
   cmux_read_screen_response "$dir" 6 $'  ╭────────────────────────╮\n  │ ❯                      │\n  ╰──────── Composer ─────╯'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "hello captain" 3 0.01 0.01' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "hello captain" 3 0.01 0.01' "$ROOT" )
   [ "$out" = empty ] || fail "send_text_submit should report empty (submitted) once the composer row reads empty, got '$out'"
   assert_contains "$(cat "$dir/log")" $'\x1f''send'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000'$'\x1f''--surface'$'\x1f''bbbbbbbb-1111-1111-1111-111111111111'$'\x1f''--'$'\x1f''hello captain' \
     "send_text_submit did not type the literal text first"
@@ -790,7 +796,7 @@ test_send_text_submit_detects_swallowed_enter() {
   cmux_read_screen_response "$dir" 10 $'  ╭────────────────────────╮\n  │ ❯ hello captain         │\n  ╰──────── Composer ─────╯\n\n  Enter:send'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "hello captain" 2 0.01 0.01' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "hello captain" 2 0.01 0.01' "$ROOT" )
   [ "$out" = pending ] || fail "send_text_submit should report pending once retries are exhausted with no visible change, got '$out'"
   pass "fm_backend_cmux_send_text_submit: reports 'pending' when the composer never clears after retried Enters (swallowed)"
 }
@@ -822,7 +828,7 @@ test_send_text_submit_popup_autocomplete_requires_second_enter() {
   cmux_read_screen_response "$dir" 10 $'  ╭────────────────────────╮\n  │ ❯                      │\n  ╰──────── Composer ─────╯'
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "/compact" 3 0.01 0.01' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "/compact" 3 0.01 0.01' "$ROOT" )
   [ "$out" = empty ] || fail "send_text_submit should eventually report empty once the SECOND Enter actually clears the composer, got '$out'"
   enter_count=$(grep -c $'\x1f''send-key'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000'$'\x1f''--surface'$'\x1f''bbbbbbbb-1111-1111-1111-111111111111'$'\x1f''enter' "$dir/log")
   [ "$enter_count" -eq 2 ] || fail "send_text_submit should have sent exactly 2 Enters (popup-close, then real submit), sent $enter_count"
@@ -837,7 +843,7 @@ test_send_text_submit_send_failed_when_target_absent() {
   printf '1\n' > "$dir/responses/1.exit"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "x" 2 0.01 0.01' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_send_text_submit "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "x" 2 0.01 0.01' "$ROOT" )
   [ "$out" = send-failed ] || fail "send_text_submit should report send-failed when the target is absent, got '$out'"
   pass "fm_backend_cmux_send_text_submit: reports 'send-failed' when the target workspace/surface is absent"
 }
@@ -855,7 +861,7 @@ test_window_of_workspace_finds_window_and_count() {
   cmux_workspace_list_response "$dir" 3 "aaaaaaaa-0000-0000-0000-000000000000" "the-task"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_window_of_workspace "aaaaaaaa-0000-0000-0000-000000000000"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_window_of_workspace "aaaaaaaa-0000-0000-0000-000000000000"' "$ROOT" )
   [ "$out" = "e2222222-0000-0000-0000-000000000000 1" ] \
     || fail "window_of_workspace should echo the owning window and its matched-list count, got '$out'"
   cmux_assert_call_order "$dir/log" $'\x1f''list-windows' $'\x1f''workspace'$'\x1f''list'$'\x1f''--json'$'\x1f''--id-format'$'\x1f''uuids'$'\x1f''--window'$'\x1f''e1111111-0000-0000-0000-000000000000' \
@@ -870,7 +876,7 @@ test_window_of_workspace_empty_when_not_found() {
   cmux_workspace_list_response "$dir" 2 "ffffffff-0000-0000-0000-000000000000" "other"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_window_of_workspace "aaaaaaaa-0000-0000-0000-000000000000"' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_window_of_workspace "aaaaaaaa-0000-0000-0000-000000000000"' "$ROOT" )
   [ -z "$out" ] || fail "window_of_workspace should echo nothing when the workspace is not found, got '$out'"
   pass "fm_backend_cmux_window_of_workspace: echoes nothing when no window holds the workspace"
 }
@@ -888,7 +894,7 @@ test_kill_closes_workspace_directly_when_not_last() {
   cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "the-task" "ffffffff-0000-0000-0000-000000000000" "other"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
   assert_contains "$(cat "$dir/log")" $'\x1f''close-workspace'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000' \
     "kill did not close the task workspace"
   assert_not_contains "$(cat "$dir/log")" $'\x1f''new-workspace' \
@@ -909,7 +915,7 @@ test_kill_adds_sibling_when_last_in_window() {
   cmux_workspace_list_response "$dir" 2 "aaaaaaaa-0000-0000-0000-000000000000" "the-task"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
   assert_contains "$(cat "$dir/log")" $'\x1f''new-workspace'$'\x1f''--window'$'\x1f''eeeeeeee-0000-0000-0000-000000000000'$'\x1f''--focus'$'\x1f''false' \
     "kill did not add a throwaway sibling in the target's own window before closing the last workspace"
   assert_not_contains "$(cat "$dir/log")" $'\x1f''new-workspace'$'\x1f''--name' \
@@ -932,7 +938,7 @@ test_kill_is_best_effort_when_close_workspace_fails() {
   printf '1\n' > "$dir/responses/3.exit"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111"' "$ROOT"
   expect_code 0 $? "kill must stay best-effort (never fail) even when close-workspace fails"
   assert_contains "$(cat "$dir/log")" $'\x1f''close-workspace'$'\x1f''--workspace'$'\x1f''aaaaaaaa-0000-0000-0000-000000000000' \
     "kill should still attempt close-workspace"
@@ -955,7 +961,7 @@ test_kill_recovers_stale_target_by_label() {
   cmux_workspace_list_response "$dir" 5 "cccccccc-2222-2222-2222-222222222222" "$title" "ffffffff-0000-0000-0000-000000000000" "other"
   fb=$(make_cmux_fakebin "$dir")
   PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "" fm-label' "$ROOT"
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_kill "aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111" "" fm-label' "$ROOT"
   expect_code 0 $? "kill should recover a stale cmux target when the expected label is live"
   assert_contains "$(cat "$dir/log")" $'\x1f''close-workspace'$'\x1f''--workspace'$'\x1f''cccccccc-2222-2222-2222-222222222222' \
     "kill did not use the refreshed cmux workspace/surface ids"
@@ -983,7 +989,7 @@ test_list_live_filters_by_title_prefix() {
   cmux_panes_response "$dir" 2 "bbbbbbbb-1111-1111-1111-111111111111"
   fb=$(make_cmux_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_CMUX_LOG="$dir/log" FM_CMUX_RESPONSES="$dir/responses" \
-    bash -c '. "$0/bin/backends/cmux.sh"; fm_backend_cmux_list_live' "$ROOT" )
+    bash -c '. "$0/bin/fm-jq-lib.sh"; . "$0/bin/backends/cmux.sh"; fm_backend_cmux_list_live' "$ROOT" )
   [ "$out" = $'aaaaaaaa-0000-0000-0000-000000000000:bbbbbbbb-1111-1111-1111-111111111111\tfm-task1' ] \
     || fail "list_live should list only the in-home task workspace with its plain label and surface id, got '$out'"
   pass "fm_backend_cmux_list_live: lists only this home's scoped task workspaces using plain fm-<id> labels"

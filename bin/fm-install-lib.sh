@@ -40,13 +40,18 @@ install_cmd() {  # <tool>
   if fm_is_windows; then
     case "$1" in
       psmux) echo "choco install psmux"; return 0 ;;
-      node|git|gh|curl|jq) echo "choco install $1"; return 0 ;;
+      # node carries a MINIMUM (>=22.18): the Pi extensions are TypeScript and node
+      # cannot import a .ts file at all below that. An install hint that just says
+      # "install node" is useless to someone who already has one - name the version.
+      node) echo "choco install nodejs-lts  # need >=22.18: .ts extensions do not load on older node"; return 0 ;;
+      git|gh|curl|jq) echo "choco install $1"; return 0 ;;
       treehouse) echo "download the windows-amd64.zip from https://github.com/kunchenguid/treehouse/releases/latest and put treehouse.exe on PATH  # its install.sh refuses Windows"; return 0 ;;
       no-mistakes) echo "download the windows-amd64.zip from https://github.com/kunchenguid/no-mistakes/releases/latest and put no-mistakes.exe on PATH  # its install.sh refuses Windows"; return 0 ;;
     esac
   fi
   case "$1" in
-    tmux|node|git|gh|curl|jq|orca) echo "brew install $1  # or the platform's package manager" ;;
+    node) echo "brew install node  # or the platform's package manager; need >=22.18 so .ts extensions load" ;;
+    tmux|git|gh|curl|jq|orca) echo "brew install $1  # or the platform's package manager" ;;
     treehouse) echo "curl -fsSL https://kunchenguid.github.io/treehouse/install.sh | sh" ;;
     no-mistakes) echo "curl -fsSL https://raw.githubusercontent.com/kunchenguid/no-mistakes/main/docs/install.sh | sh" ;;
     gh-axi|chrome-devtools-axi|lavish-axi|flutter-axi) echo "npm install -g $1 && $1 setup hooks" ;;

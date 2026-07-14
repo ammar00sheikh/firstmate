@@ -50,6 +50,35 @@ case "$(uname -s 2>/dev/null)" in
 esac
 command -v "$MUX" >/dev/null 2>&1 || { echo "skip: $MUX not found"; exit 0; }
 
+# How long to wait for a digest to ARRIVE. A fixed sleep is a bet on the daemon being
+# done by then, and on Windows it loses: the escalation path crosses several process
+# spawns (watcher child, crew-state read, the mux send), each far dearer than on Unix,
+# and the swallowed-Enter retry in Scenario B adds another round trip. The bet was 8s
+# and the digest simply had not landed - the test read "not yet" as "lost".
+#
+# Poll for the arrival, then hold SETTLE seconds. The settle is what preserves the
+# assertion these cases actually make - EXACTLY one digest, no duplicate - since a
+# poll that stopped the moment it saw one would never see a second one land behind it.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) DIGEST_TICKS=400 ;;   # 40s
+  *) DIGEST_TICKS=150 ;;                      # 15s
+esac
+DIGEST_SETTLE_SECS=3
+
+wait_for_digest() {  # bounded wait for >=1 digest, then settle so a duplicate can land
+  local i=0
+  while [ "$i" -lt "$DIGEST_TICKS" ]; do
+    if grep -q 'Supervisor escalate' "$LOG_FILE" 2>/dev/null; then
+      sleep "$DIGEST_SETTLE_SECS"
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  sleep "$DIGEST_SETTLE_SECS"
+  return 1
+}
+
 # bin/fm-tmux-lib.sh's primitives (pane_input_pending, the submit core) drive
 # $FM_TMUX_BIN. This suite calls them DIRECTLY - not only through the daemon, which
 # sets it via bin/backends/psmux.sh - so it must point them at the same binary the
@@ -393,8 +422,9 @@ test_scenario_b() {
   echo "done: PR https://example.test/pr/200" > "$STATE_DIR/fake-c1.status"
 
   # Wait for the daemon to process the escalation and attempt inject (with the
-  # swallowed Enter, the retry path fires).
-  sleep 8
+  # swallowed Enter, the retry path fires). Poll, do not bet on a fixed sleep - the
+  # retry adds a round trip and on Windows that ran past the old 8s budget.
+  wait_for_digest || true
 
   # Assert: exactly ONE digest in the log (no duplicate, no loss).
   local digest_count
@@ -441,7 +471,7 @@ test_scenario_c() {
   start_daemon
 
   echo "done: PR https://example.test/pr/300" > "$STATE_DIR/fake-c1.status"
-  sleep 6
+  wait_for_digest || true
 
   # Exactly one digest line in the submitted log (no duplicate, no loss).
   local digest_count

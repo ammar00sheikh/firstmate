@@ -304,7 +304,12 @@ if [ "${1:-}" = return ]; then
   done
   lock=$(git -C "$wt" rev-parse --git-path index.lock 2>/dev/null || true)
   case "$lock" in
-    /*|'') ;;
+    # An absolute path stays as-is. That includes the NATIVE form (C:/Users/...), which
+    # git answers with for a linked worktree and which MSYS's `-e` reads directly. Left
+    # out, it fell to the relative arm below, got glued onto $wt, and named a file that
+    # cannot exist: this fake then never refused, so the real treehouse-refuses-on-lock
+    # path it exists to simulate was never exercised at all.
+    /*|[A-Za-z]:[/\\]*|'') ;;
     *) lock="$wt/$lock" ;;
   esac
   if [ -n "$lock" ] && [ -e "$lock" ]; then
@@ -338,7 +343,12 @@ if [ "${1:-}" = return ]; then
   done
   lock=$(git -C "$wt" rev-parse --git-path index.lock 2>/dev/null || true)
   case "$lock" in
-    /*|'') ;;
+    # An absolute path stays as-is. That includes the NATIVE form (C:/Users/...), which
+    # git answers with for a linked worktree and which MSYS's `-e` reads directly. Left
+    # out, it fell to the relative arm below, got glued onto $wt, and named a file that
+    # cannot exist: this fake then never refused, so the real treehouse-refuses-on-lock
+    # path it exists to simulate was never exercised at all.
+    /*|[A-Za-z]:[/\\]*|'') ;;
     *) lock="$wt/$lock" ;;
   esac
   count_file="${TREEHOUSE_ATTEMPT_FILE:?}"
@@ -383,7 +393,12 @@ if [ "${1:-}" = return ]; then
   done
   lock=$(git -C "$wt" rev-parse --git-path index.lock 2>/dev/null || true)
   case "$lock" in
-    /*|'') ;;
+    # An absolute path stays as-is. That includes the NATIVE form (C:/Users/...), which
+    # git answers with for a linked worktree and which MSYS's `-e` reads directly. Left
+    # out, it fell to the relative arm below, got glued onto $wt, and named a file that
+    # cannot exist: this fake then never refused, so the real treehouse-refuses-on-lock
+    # path it exists to simulate was never exercised at all.
+    /*|[A-Za-z]:[/\\]*|'') ;;
     *) lock="$wt/$lock" ;;
   esac
   if [ -z "$lock" ]; then
@@ -397,11 +412,18 @@ SH
   chmod +x "$case_dir/fakebin/treehouse"
 }
 
+# Mirrors bin/fm-teardown.sh's worktree_git_lock_path, including its native-absolute
+# arm. git is a native binary and for a LINKED worktree - which every case here uses -
+# it answers C:/Users/.../worktrees/<wt>/index.lock, which does not start with /. Without
+# that arm this fell to the relative branch and built <worktree>/C:/Users/...; the
+# mkdir -p below then created a literal `C:` DIRECTORY inside the worktree, dirtying it,
+# and teardown refused for uncommitted changes - nothing to do with the lock under test.
 git_index_lock_path() {
   local dir=$1 lock abs_dir
   lock=$(git -C "$dir" rev-parse --git-path index.lock)
   case "$lock" in
     /*) printf '%s\n' "$lock" ;;
+    [A-Za-z]:[/\\]*) fm_path_posix "$lock" ;;
     *)
       abs_dir=$(cd "$dir" && pwd -P)
       printf '%s/%s\n' "$abs_dir" "$lock"
@@ -474,7 +496,8 @@ done
 if [ -n "$dir" ] && [ "${args[2]:-}" = status ] && [ "${args[3]:-}" = --porcelain ]; then
   lock=$("$real" -C "$dir" rev-parse --git-path index.lock 2>/dev/null || true)
   case "$lock" in
-    /*|'') ;;
+    # Native absolute (C:/Users/...) is already absolute - see add_lock_aware_treehouse.
+    /*|[A-Za-z]:[/\\]*|'') ;;
     *) lock="$dir/$lock" ;;
   esac
   if [ -n "$lock" ] && [ -e "$lock" ]; then

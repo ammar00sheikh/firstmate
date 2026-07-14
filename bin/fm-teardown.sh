@@ -88,6 +88,10 @@ SUB_HOME_MARKER=".fm-secondmate-home"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-lock-lib.sh
 . "$SCRIPT_DIR/fm-lock-lib.sh"
+# fm_path_posix: git answers with native paths; worktree_git_lock_path must compare and
+# stat them in the MSYS domain. Identity off Windows.
+# shellcheck source=bin/fm-path-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-path-lib.sh"
 FM_LOCK_LOG_PREFIX=teardown
 "$FM_ROOT/bin/fm-guard.sh" || true
 ID=$1
@@ -429,6 +433,17 @@ worktree_git_lock_path() {
   [ -n "$lock" ] || return 1
   case "$lock" in
     /*) printf '%s\n' "$lock" ;;
+    [A-Za-z]:[/\\]*)
+      # An ABSOLUTE path in native form. git is a native binary, and for a LINKED
+      # worktree - which is what treehouse hands us - it answers with an absolute
+      # C:/Users/.../worktrees/<wt>/index.lock rather than the relative .git/index.lock
+      # a plain repo yields. That does not start with /, so without this arm it fell to
+      # the relative branch below and got glued onto the worktree dir, naming a path
+      # that cannot exist. The lock then read as ABSENT and the staleness proof was
+      # never consulted at all: teardown's "never remove a lock that cannot be proven
+      # dead" fail-safe was silently bypassed on the destructive --force path.
+      fm_path_posix "$lock"
+      ;;
     *)
       abs_dir=$(canonical_existing_dir "$dir") || return 1
       printf '%s/%s\n' "$abs_dir" "$lock"

@@ -22,6 +22,9 @@ const fmRoot = process.env.FM_ROOT_OVERRIDE || root;
 const state = process.env.FM_STATE_OVERRIDE || `${fmHome}/state`;
 const config = process.env.FM_CONFIG_OVERRIDE || `${fmHome}/config`;
 const armScript = `${fmRoot}/bin/fm-watch-arm.sh`;
+// The arm child's own MSYS pid, recorded by the wrapper before it execs. It is the only
+// handle that can actually kill the watcher on Windows - see stopArm.
+const armPidFile = `${state}/.pi-arm-child.pid`;
 const marker = `${state}/.pi-watch-extension-loaded`;
 const extensionVersion = `sha256:${createHash("sha256").update(readFileSync(extensionFile)).digest("hex")}`;
 
@@ -87,8 +90,39 @@ function failureLine(stdout: string, stderr: string, code: number | null): strin
 
 export default function (pi: ExtensionAPI) {
   function stopArm(): void {
-    if (child) child.kill("SIGTERM");
+    const proc = child;
     child = null;
+    if (!proc) return;
+
+    // WINDOWS: child.kill() ORPHANS the watcher, so it must be killed in the MSYS pid
+    // domain instead. Two facts make the obvious approaches fail:
+    //
+    //   - kill()/TerminateProcess reaches only the process node holds. The watcher is
+    //     reached via `bash -lc ... exec`, and MSYS's exec does not replace the NATIVE
+    //     process - the watcher ends up in a different native process entirely.
+    //   - taskkill /T cannot find it either. MSYS's fork() emulation leaves forked
+    //     processes with a DANGLING Win32 parent, so the native process tree is broken
+    //     and there is no descendant chain to walk. (Same quirk fm-ps-lib.sh works
+    //     around when it walks ancestry.)
+    //
+    // The watcher IS addressable by its MSYS pid, which the wrapper records before the
+    // exec (exec preserves it). So kill it the way MSYS itself would - all verified on
+    // this host. Left unkilled, every Pi exit leaked a live watcher that kept holding
+    // the watch lock and polling forever.
+    //
+    // spawnSync, not spawn: this runs from a process "exit" handler, where the event
+    // loop is finished and NOTHING asynchronous will ever run.
+    if (process.platform === "win32") {
+      try {
+        const pid = readFileSync(armPidFile, "utf8").trim();
+        if (/^\d+$/.test(pid)) {
+          spawnSync("bash", ["-c", `kill -TERM ${pid} 2>/dev/null || true`], { stdio: "ignore" });
+        }
+      } catch {
+        /* no pid recorded - fall through to the best-effort native kill below */
+      }
+    }
+    proc.kill("SIGTERM");
   }
 
   const cleanupOnProcessExit = () => {
@@ -114,8 +148,12 @@ export default function (pi: ExtensionAPI) {
       FM_ROOT_OVERRIDE: fmRoot,
       FM_CONFIG_OVERRIDE: config,
       FM_WATCH_ARM_SCRIPT: armScript,
+      FM_ARM_CHILD_PID_FILE: armPidFile,
     };
-    child = spawn("bash", ["-lc", "config_dir=\"${FM_CONFIG_OVERRIDE:-$FM_HOME/config}\"; [ -f \"$config_dir/x-mode.env\" ] && . \"$config_dir/x-mode.env\"; exec \"$FM_WATCH_ARM_SCRIPT\" --restart"], {
+    // The `printf $$ > pid-file` is what makes the child KILLABLE on Windows; see stopArm.
+    // It runs before the exec, and exec preserves the MSYS pid, so the recorded pid is
+    // exactly the pid the watcher itself runs as. On POSIX it is an unused extra file.
+    child = spawn("bash", ["-lc", "config_dir=\"${FM_CONFIG_OVERRIDE:-$FM_HOME/config}\"; [ -f \"$config_dir/x-mode.env\" ] && . \"$config_dir/x-mode.env\"; [ -n \"${FM_ARM_CHILD_PID_FILE:-}\" ] && printf '%s\\n' \"$$\" > \"$FM_ARM_CHILD_PID_FILE\"; exec \"$FM_WATCH_ARM_SCRIPT\" --restart"], {
       cwd: fmRoot,
       env,
       stdio: ["ignore", "pipe", "pipe"],

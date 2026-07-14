@@ -81,6 +81,13 @@ fm_test_tmproot() {
 # shellcheck source=bin/fm-jq-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)/fm-jq-lib.sh"
 
+# fm_path_posix: git is a native binary and answers in native paths (C:/Users/...), while
+# the shell answers in MSYS paths (/tmp/...). A fixture that stats, compares, or builds on
+# git's answer has to bring it into the shell's domain first, exactly as the product does.
+# Identity off Windows.
+# shellcheck source=bin/fm-path-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)/fm-path-lib.sh"
+
 # WINDOWS: fixtures that build symlinks (a symlinked project prefix, a CLAUDE.md ->
 # AGENTS.md link) get a silent COPY from `ln -s` under MSYS unless this is set - it
 # returns rc=0 and writes a regular file, so the fixture's own setup is wrong before

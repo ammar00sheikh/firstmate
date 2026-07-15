@@ -125,7 +125,17 @@ fleet_sync_bootstrap_timeout() {
   fi
 
   count=$(fleet_sync_origin_backed_project_count)
-  timeout=$((5 + (3 * count)))
+  # Per-clone budget: 3s is calibrated to POSIX git. On Windows the same
+  # fetch/ff/status cycle costs ~6-8s (process-spawn tax on every git call), so
+  # the POSIX budget expires mid-fleet and the sweep is reported as
+  # "bootstrap refresh timed out" EVERY session for a fleet that is perfectly
+  # healthy - clones near the end of the alphabet silently never sync. Scale the
+  # per-clone constant, not the override semantics: an explicit
+  # FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT still wins unchanged above.
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) timeout=$((5 + (10 * count))) ;;
+    *) timeout=$((5 + (3 * count))) ;;
+  esac
   [ "$timeout" -ge 20 ] || timeout=20
   echo "$timeout"
 }

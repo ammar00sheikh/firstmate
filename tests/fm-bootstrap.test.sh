@@ -31,12 +31,23 @@ BASE_PATH=$(fm_test_base_path)
 . "$ROOT/bin/fm-install-lib.sh"
 TMP_ROOT=$(fm_test_tmproot fm-bootstrap-tests)
 
+# Expected computed fleet-sync timeouts, by platform. The product formula is
+# 5 + PER_CLONE * count with a 20s floor, and PER_CLONE is 3 on POSIX but 10 on
+# Windows (fm-bootstrap.sh scales it: a git fetch/ff/status cycle costs ~6-8s
+# there, so the POSIX budget expired mid-fleet on every healthy Windows fleet).
+# These derive the same values so the assertions track the platform.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) TO_18=185 TO_SMALL2=25 TO_SMALL3=35 ;;
+  *) TO_18=59 TO_SMALL2=20 TO_SMALL3=20 ;;
+esac
+
 # A fake toolchain where every required tool is present and gh is authenticated.
 # treehouse's `get --help` advertises --lease only when FM_FAKE_TREEHOUSE_LEASE_HELP=1.
 make_fake_toolchain() {
   local dir=$1 fakebin
   fakebin=$(fm_fakebin "$dir")
-  fm_fake_exit0 "$fakebin" tmux psmux node gh-axi chrome-devtools-axi lavish-axi
+  fm_fake_exit0 "$fakebin" tmux psmux gh-axi chrome-devtools-axi lavish-axi
+  fm_fake_node "$fakebin"
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = auth ] && [ "${2:-}" = status ]; then
@@ -110,7 +121,14 @@ SH
 
 add_real_jq() {
   local fakebin=$1 real_jq
-  real_jq=$(command -v jq 2>/dev/null) || fail "jq is required for dispatch profile validation tests"
+  # type -P, NOT command -v. tests/lib.sh defines `jq` as a shell FUNCTION (the CRLF
+  # wrapper), and command -v answers a function with its NAME - so real_jq became the
+  # bare string "jq" and the shim below expanded to `exec 'jq' "$@"`. With the fakebin
+  # FIRST on PATH that jq re-execs ITSELF, forever: not a wrong result but an infinite
+  # exec loop that hangs the suite. type -P searches PATH only and cannot see the
+  # function. (Same trap, same fix, as fm_test_base_path in tests/lib.sh.)
+  real_jq=$(type -P jq 2>/dev/null) || fail "jq is required for dispatch profile validation tests"
+  [ -n "$real_jq" ] || fail "jq is required for dispatch profile validation tests"
   cat > "$fakebin/jq" <<SH
 #!/usr/bin/env bash
 exec '$real_jq' "\$@"
@@ -384,7 +402,12 @@ test_fleet_sync_timeout_scales_with_origin_backed_project_count() {
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin")
 
-  expected=$'FLEET_SYNC: alpha: synced\nFLEET_SYNC: beta: skipped: no origin remote\nFLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=59s elapsed=59s)'
+  # The assertion deliberately stops at the TIMEOUT and does not pin the ELAPSED.
+  # Which timeout won is the contract under test; elapsed is incidental output from a
+  # polling loop (`elapsed=$((SECONDS - start))` in fm-bootstrap.sh), so on a loaded or
+  # slow host a poll can overshoot and report elapsed=60s for a timeout=59s - a pinned
+  # equality then fails for a run that behaved perfectly correctly.
+  expected="FLEET_SYNC: alpha: synced"$'\n'"FLEET_SYNC: beta: skipped: no origin remote"$'\n'"FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=${TO_18}s"
   assert_contains "$out" "$expected" "bootstrap timeout should scale to 59s for 18 origin-backed projects and relay partial output first"
   pass "bootstrap computes a fleet-size-aware default timeout and preserves partial fleet-sync output"
 }
@@ -401,7 +424,7 @@ test_fleet_sync_timeout_floor_preserves_small_fleets() {
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin")
 
-  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=20s elapsed=20s)" "small fleets should keep the 20s timeout floor"
+  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=${TO_SMALL2}s" "small fleets should keep the small-fleet timeout"
   pass "bootstrap keeps the quick 20s default for small fleets"
 }
 
@@ -417,8 +440,8 @@ test_fleet_sync_timeout_explicit_override_wins() {
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" 7)
 
-  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=7s elapsed=7s)" "explicit timeout override should still win over computed default"
-  assert_not_contains "$out" "timeout=59s" "explicit override should not be replaced by the computed timeout"
+  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=7s" "explicit timeout override should still win over computed default"
+  assert_not_contains "$out" "timeout=${TO_18}s" "explicit override should not be replaced by the computed timeout"
   pass "bootstrap preserves FM_FLEET_SYNC_BOOTSTRAP_TIMEOUT as an explicit override"
 }
 
@@ -434,7 +457,7 @@ test_fleet_sync_timeout_empty_override_uses_default() {
 
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" "")
 
-  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=59s elapsed=59s)" "blank timeout env should behave like an unset override"
+  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=${TO_18}s" "blank timeout env should behave like an unset override"
   assert_not_contains "$out" "timeout=20s" "blank timeout env should not force the legacy floor on a large fleet"
   pass "bootstrap treats a blank timeout override as unset"
 }
@@ -454,7 +477,7 @@ test_fleet_sync_timeout_is_computed_before_launch() {
   out=$(run_bootstrap_timeout_case "$home" "$fake_root" "$fakebin" __unset__ "$started_marker" "$git_record" 1)
 
   [ ! -s "$git_record" ] || fail "fleet sync launched before timeout scan finished: $(tr '\n' ';' < "$git_record")"
-  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=20s elapsed=20s)" "launch-order case should still enforce the computed timeout"
+  assert_contains "$out" "FLEET_SYNC: fleet: skipped: bootstrap refresh timed out (timeout=${TO_SMALL3}s" "launch-order case should still enforce the computed timeout"
   pass "bootstrap computes the timeout before launching fleet sync"
 }
 

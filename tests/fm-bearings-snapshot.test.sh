@@ -354,7 +354,14 @@ test_per_repository_pr_cap_is_disclosed() {
 
 install_failing_jq() {  # <fakebin> <model|toon>
   local fakebin=$1 phase=$2 real
-  real=$(command -v jq)
+  # type -P, NOT command -v: tests/lib.sh defines `jq` as a shell FUNCTION (the CRLF
+  # wrapper), and command -v answers a function with its NAME - so `real` became the
+  # bare string "jq" and this shim's fallthrough `exec "$real"` re-execed ITSELF
+  # forever (the fakebin is first on PATH). Not a wrong answer, an infinite exec loop:
+  # the snapshot script wedges silently inside its first jq call. Same trap and fix as
+  # add_real_jq in fm-bootstrap.test.sh / fm-secondmate-sync.test.sh.
+  real=$(type -P jq)
+  [ -n "$real" ] || fail "jq is required for the fail-closed projection cases"
   cat > "$fakebin/jq" <<SH
 #!/usr/bin/env bash
 case "\$*" in

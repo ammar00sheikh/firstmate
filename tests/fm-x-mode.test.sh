@@ -17,7 +17,10 @@ BASE_PATH=$(fm_test_base_path)
 # The client under test uses the real jq; make it resolvable regardless of where
 # it is installed (Homebrew, Nix profile bins, etc.), which the bare BASE_PATH may
 # not include. Prepended after the fakebin so the fake curl still wins.
-JQ_DIR=$(command -v jq 2>/dev/null) && JQ_DIR=$(dirname "$JQ_DIR") || JQ_DIR=
+# type -P, NOT command -v: lib.sh defines `jq` as a shell FUNCTION, and command -v
+# answers a function with its NAME - dirname of "jq" is ".", which would silently
+# prepend the CURRENT DIRECTORY to the PATH instead of jq's real bin dir.
+JQ_DIR=$(type -P jq 2>/dev/null) && JQ_DIR=$(dirname "$JQ_DIR") || JQ_DIR=
 [ -n "$JQ_DIR" ] && BASE_PATH="$JQ_DIR:$BASE_PATH"
 TMP_ROOT=$(fm_test_tmproot fm-x-mode-tests)
 
@@ -442,7 +445,8 @@ test_bootstrap_reports_missing_x_dependency() {
   local home fakebin out tool
   home="$TMP_ROOT/boot-missing-x"; mkdir -p "$home"
   fakebin=$(fm_fakebin "$home")
-  fm_fake_exit0 "$fakebin" tmux psmux node no-mistakes gh-axi chrome-devtools-axi lavish-axi curl
+  fm_fake_exit0 "$fakebin" tmux psmux no-mistakes gh-axi chrome-devtools-axi lavish-axi curl
+  fm_fake_node "$fakebin"
   for tool in dirname grep tail; do
     fm_link_tool "$fakebin" "$tool" || fail "test host must provide $tool"
   done

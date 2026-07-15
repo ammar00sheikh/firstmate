@@ -367,13 +367,27 @@ test_hook_silent_without_stdin() {
 }
 
 test_hook_runs_fast() {
-  local dir start elapsed_s
+  local dir start elapsed_s budget
   dir=$(make_primary_dir "$TMP_ROOT/hook-timing")
   : > "$dir/state/task1.meta"
+  # The hook is meant to be sub-second, and on POSIX it is. On Windows it cannot be:
+  # the harness-ancestry walk needs ONE Win32 process-table snapshot, and the only way
+  # to read that table is to shell out to PowerShell (~2s on its own - the MSYS `ps`
+  # table cannot see the harness process at all; see bin/fm-ps-lib.sh). That single
+  # unavoidable snapshot dominates the runtime, so the POSIX 3s margin lands right on
+  # the boundary and flaps.
+  #
+  # The budget is raised rather than dropped: it still fails a REAL regression - a hang,
+  # a retry loop, or a second snapshot per run - it just stops charging Windows for a
+  # cost it has no way to avoid.
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) budget=10 ;;
+    *) budget=3 ;;
+  esac
   start=$SECONDS
   run_hook "$dir" false >/dev/null
   elapsed_s=$((SECONDS - start))
-  [ "$elapsed_s" -lt 3 ] || fail "hook took ${elapsed_s}s, expected well under a second (generous 3s CI margin)"
+  [ "$elapsed_s" -lt "$budget" ] || fail "hook took ${elapsed_s}s, expected well under a second (margin: ${budget}s)"
   pass "fm-turnend-guard: runs well under the generous timing margin (${elapsed_s}s)"
 }
 

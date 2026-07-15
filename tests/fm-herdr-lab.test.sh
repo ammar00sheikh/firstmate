@@ -216,7 +216,18 @@ exec "$FM_FAKE_HERDR_REAL_SLEEP" "$@"
 SH
   chmod +x "$FAKEBIN/sleep"
   : > "$FAKE_LOG"
-  FM_FAKE_HERDR_FAST_POLL=1 FM_FAKE_HERDR_SERVER_DELAY=30 \
+  # The server delay must exceed the poll loop's WORST-CASE REAL duration, or the
+  # "timeout" case accidentally succeeds. The loop is 50 attempts whose sleeps are
+  # faked to instant - but each attempt still spawns the fake herdr + jq, which is
+  # ~20ms on POSIX (loop total ~1s, 30s delay is ample) and ~0.6-0.8s on Windows
+  # (loop total 30-40s, CROSSING a 30s delay right around attempt 40: the fake
+  # server comes up, provision correctly returns 0, and the test misreads that as
+  # a failure to time out). Scale the delay so it stays unreachable.
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) FM_FAKE_HERDR_SERVER_DELAY=300 ;;
+    *) FM_FAKE_HERDR_SERVER_DELAY=30 ;;
+  esac
+  FM_FAKE_HERDR_FAST_POLL=1 FM_FAKE_HERDR_SERVER_DELAY="$FM_FAKE_HERDR_SERVER_DELAY" \
     run_with_fake fm_herdr_lab_provision "$name" >/dev/null 2>&1 || status=$?
   expect_code 1 "$status" "timed-out provision must fail"
   assert_present "$TRIPWIRES/$name.fleet-state.json" \

@@ -20,6 +20,17 @@ set -u
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
 
+# Ticks for a wait that EXPECTS the watcher to exit (wait_for_exit polls at 0.1s).
+# Same platform scaling, and the same expect-an-exit-only scoping, as
+# fm-wake-queue.test.sh and fm-watch-triage.test.sh: on Windows one watcher cycle
+# costs several seconds of pure MSYS process-spawn tax (it is not blocked on
+# anything - a single poll forks several hundred times), so the Linux-tuned 50
+# ticks (5s) expires mid-cycle and reads as "the watcher never exited".
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) WATCH_EXIT_TICKS=160 ;;
+  *) WATCH_EXIT_TICKS=50 ;;
+esac
+
 WATCH="$ROOT/bin/fm-watch.sh"
 DRAIN="$ROOT/bin/fm-wake-drain.sh"
 DAEMON="$ROOT/bin/fm-supervise-daemon.sh"
@@ -45,7 +56,7 @@ run_watcher_once() {
   date '+%s' > "$state/.afk"
   PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
-  wait_for_exit "$!" 50
+  wait_for_exit "$!" "$WATCH_EXIT_TICKS"
 }
 
 # --- Phase 1: routine self-handled, queued; terminal caught after restart ---

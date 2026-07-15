@@ -289,7 +289,8 @@ make_fake_toolchain() {
   local dir=$1 fakebin
   fakebin="$dir/fakebin"
   mkdir -p "$fakebin"
-  fm_fake_exit0 "$fakebin" tmux psmux node gh-axi chrome-devtools-axi lavish-axi
+  fm_fake_exit0 "$fakebin" tmux psmux gh-axi chrome-devtools-axi lavish-axi
+  fm_fake_node "$fakebin"
   cat > "$fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -317,7 +318,12 @@ SH
 
 add_real_jq() {
   local fakebin=$1 real_jq
-  real_jq=$(command -v jq 2>/dev/null) || return 1
+  # type -P, NOT command -v: tests/lib.sh defines `jq` as a shell FUNCTION (the CRLF
+  # wrapper), and command -v answers a function with its NAME, so real_jq became "jq"
+  # and the shim expanded to `exec 'jq' "$@"` - which, with the fakebin first on PATH,
+  # re-execs itself forever and hangs the suite. type -P searches PATH only.
+  real_jq=$(type -P jq 2>/dev/null) || return 1
+  [ -n "$real_jq" ] || return 1
   cat > "$fakebin/jq" <<SH
 #!/usr/bin/env bash
 exec '$real_jq' "\$@"

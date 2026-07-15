@@ -8,6 +8,23 @@ set -u
 CHECKPOINT="$ROOT/bin/fm-watch-checkpoint.sh"
 TMP_ROOT=$(fm_test_tmproot fm-watch-checkpoint)
 
+# The checkpoint bound for the cases that expect the watcher to REACH A DECISION
+# and exit 0. On Windows one watcher cycle costs ~12s of wall clock: it is not
+# blocked on anything, it is paying MSYS process-spawn tax on the several hundred
+# forks (stat/cat/basename/rmdir/...) a single poll makes, and the 8s and 5s POSIX
+# bounds below expire mid-cycle. The checkpoint returns the moment the watcher
+# emits, so a generous bound costs a PASSING run nothing - it only bounds the
+# failing one. Same reasoning, and the same expect-an-exit-only scoping, as
+# fm-watch-triage.test.sh's WATCH_EXIT_TICKS.
+#
+# Deliberately NOT applied to the quiet case (which wants the 124 timeout) or the
+# singleton case (which fails fast): scaling a wait that expects NO exit would
+# only make the suite slower and could mask a real hang.
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) WATCH_EXIT_SECONDS=60 ;;
+  *) WATCH_EXIT_SECONDS=8 ;;
+esac
+
 make_home() {
   local name=$1 home
   home="$TMP_ROOT/$name"
@@ -38,7 +55,7 @@ test_signal_passes_through_and_exits_zero() {
     printf 'done: synthetic wake\n' > "$home/state/demo.status"
   ) &
   status=0
-  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 "$CHECKPOINT" --seconds 8 >"$out" 2>"$err" || status=$?
+  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 "$CHECKPOINT" --seconds "$WATCH_EXIT_SECONDS" >"$out" 2>"$err" || status=$?
   expect_code 0 "$status" "signal checkpoint exit"
   assert_contains "$(cat "$out")" "signal:" "signal wake was not passed through"
   drained=$(FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh")
@@ -57,7 +74,7 @@ printf 'env check fired with FM_CHECK_INTERVAL=%s\n' "${FM_CHECK_INTERVAL:-missi
 SH
   chmod +x "$home/state/env-check.check.sh"
   status=0
-  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 "$CHECKPOINT" --seconds 5 >"$out" 2>"$err" || status=$?
+  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 "$CHECKPOINT" --seconds "$WATCH_EXIT_SECONDS" >"$out" 2>"$err" || status=$?
   expect_code 0 "$status" "check checkpoint exit"
   assert_contains "$(cat "$out")" "check:" "check wake was not passed through"
   assert_contains "$(cat "$out")" "FM_CHECK_INTERVAL=1" "watcher environment was not preserved"

@@ -241,6 +241,31 @@ SH
   done
 }
 
+# fm_fake_node <fakebin> [version]: node is NOT stubbable with fm_fake_exit0.
+# bin/fm-bootstrap.sh version-GATES node (>=22.18, because Pi's .ts extensions do
+# not load on older node), and that gate reads `node --version`. An exit-0 stub
+# prints nothing, which the gate reads as "present but reports no version" -
+# i.e. INCOMPATIBLE - so it emits `MISSING: node` and any fixture asserting a
+# quiet bootstrap fails. The stub therefore has to answer --version.
+#
+# Defaulting to a compatible version also makes the fixture hermetic: the quiet
+# case used to pass only because a real, new-enough node happened to sit in
+# /usr/bin on the CI host, which is not true on Windows (node lives under
+# /c/Program Files/nodejs, off the fixture PATH). Pass an older version to
+# exercise the gate deliberately; a fixture wanting node ABSENT removes the stub.
+fm_fake_node() {
+  local fakebin=$1 version=${2:-v22.18.0}
+  cat > "$fakebin/node" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = --version ]; then
+  printf '%s\n' '$version'
+  exit 0
+fi
+exit 0
+SH
+  chmod +x "$fakebin/node"
+}
+
 # --- deterministic git identity and fixtures --------------------------------
 
 # fm_git_identity [name] [email]: export a fixed author/committer identity so

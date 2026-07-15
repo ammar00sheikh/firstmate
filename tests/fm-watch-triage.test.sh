@@ -35,7 +35,12 @@ TMP_ROOT=$(fm_test_tmproot fm-watch-triage-tests)
 # itself is left alone, or every negative case (proving a watcher does NOT exit)
 # would burn four times the wall clock.
 case "$(uname -s 2>/dev/null)" in
-  MINGW*|MSYS*|CYGWIN*) WATCH_EXIT_TICKS=160 ;;
+  # Measured on a real Windows host: ONE idle watcher poll costs ~12s of pure
+  # process-spawn tax (564 forks traced), so the earlier 160 ticks (16s) left a
+  # 1.3x margin that any background noise consumed. 400 ticks (40s) is ~3x the
+  # measured floor; a passing case never waits it out - wait_for_exit returns the
+  # moment the watcher exits - so the extra budget only bounds the failing case.
+  MINGW*|MSYS*|CYGWIN*) WATCH_EXIT_TICKS=400 ;;
   *) WATCH_EXIT_TICKS=40 ;;
 esac
 
@@ -321,7 +326,15 @@ test_provably_working_signal_absorbed() {
   fi
   [ ! -s "$out" ] || fail "provably-working signal printed a wake reason: $(cat "$out")"
   [ ! -s "$state/.wake-queue" ] || fail "provably-working signal enqueued a durable wake record"
-  [ -s "$state/.seen-task_status" ] || fail "provably-working signal did not advance its .seen-* suppressor"
+  # ABSORB case: the watcher keeps running, so - unlike the surfaced cases, where
+  # wait_for_exit already proves the marker is written - wait_live does NOT prove the
+  # suppressor has been advanced yet. On Windows a poll cycle takes seconds, so a bare
+  # `[ -s ]` here reads a not-yet-written marker as a failure to absorb. This is the
+  # exact case wait_file_exists documents; waiting cannot mask a failure to absorb,
+  # because the "nothing surfaced / nothing enqueued" checks above still hold.
+  wait_file_exists "$state/.seen-task_status" \
+    || fail "provably-working signal did not advance its .seen-* suppressor"
+  [ -s "$state/.seen-task_status" ] || fail "provably-working signal wrote an EMPTY .seen-* suppressor"
   [ -e "$state/.last-watcher-beat" ] || fail "watcher beacon was not touched while absorbing"
   reap "$pid"
   pass "a no-verb signal whose crew is provably working is absorbed (no exit, no queue, suppressor advanced, beacon present)"
@@ -750,7 +763,12 @@ test_nonterminal_stale_pause_transitions_reclassify_unchanged_hash() {
     reap "$pid"; fail "a stale hash that entered pause was wedge-escalated: $(cat "$out")"
   fi
   wait_file_exists "$state/.paused-$key" || { reap "$pid"; fail "unchanged stale hash did not enter paused mode"; }
-  [ ! -e "$state/.stale-since-$key" ] || { reap "$pid"; fail "pause transition retained its wedge timer"; }
+  # handle_paused_stale writes .paused-<key> and only THEN rm -fs .stale-since-<key>
+  # (one statement later, bin/fm-watch.sh). Seeing .paused- does not yet prove the
+  # timer is cleared - on Windows that gap is wide enough to read a mid-transition
+  # state as "retained". wait_file_absent cannot mask a real retention: a timer that
+  # is never removed still times the wait out and fails.
+  wait_file_absent "$state/.stale-since-$key" || { reap "$pid"; fail "pause transition retained its wedge timer"; }
   reap "$pid"
 
   printf 'working: upstream landed, resuming\n' > "$state/transition.status"
@@ -947,7 +965,15 @@ test_wedge_escalation_resets_when_pane_becomes_active() {
   # and the test read a not-yet-done reset as a failure to reset. Recording the new pane
   # hash is the observable proof that poll ran; the counter reset happens with it.
   wait_file_equals "$state/.hash-$key" "$(hash_text 'new output, crew active again')"     || { reap "$pid"; fail "watcher did not process the changed pane hash: $(cat "$out")"; }
-  [ ! -e "$state/.wedge-escalations-$key" ] || fail "a changed pane hash did not reset the wedge-escalation counter"
+  # The hash write is NOT the same instant as the counter reset: on the changed-hash
+  # path fm-watch.sh writes .hash-<key> first and only then `rm -f`s .stale-since-<key>
+  # and .wedge-escalations-<key> (two statements later). That gap is invisible on POSIX
+  # but wide on Windows, so asserting the absence the moment the hash lands reads a
+  # not-yet-done reset as a failure to reset. wait_file_absent is the helper this file
+  # already documents for exactly that; it cannot mask a real failure, because a counter
+  # that never resets still times out and fails.
+  wait_file_absent "$state/.wedge-escalations-$key" \
+    || fail "a changed pane hash did not reset the wedge-escalation counter"
   reap "$pid"
   unset FM_FAKE_CREW_STATE
   pass "a pane becoming active again resets the consecutive wedge-escalation counter"
@@ -1082,7 +1108,7 @@ test_heartbeat_backstop_surfaces_unsurfaced_status() {
 # --- beacon stays fresh while absorbing -------------------------------------
 
 test_beacon_stays_fresh_while_absorbing() {
-  local dir state fakebin out status_file pid m1 m2 now
+  local dir state fakebin out status_file pid m1 m2 now i
   dir=$(make_case beacon-fresh); state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"
   status_file="$state/task.status"
   printf 'working: a\n' > "$status_file"
@@ -1092,17 +1118,34 @@ test_beacon_stays_fresh_while_absorbing() {
   watch_bg "$state" "$fakebin" "$out"
   pid=$!
   wait_live "$pid" 15 || { reap "$pid"; fail "watcher exited while absorbing the first benign signal"; }
+  # The beacon is touched once per POLL, and on Windows the first poll takes several
+  # seconds of process-spawn tax - a fixed-mtime read at wait_live's 1.5s finds no
+  # file at all. Wait for the beacon to EXIST (the observable proof a poll ran);
+  # waiting cannot mask a beacon that never appears, that still times out and fails.
+  wait_file_exists "$state/.last-watcher-beat" || { reap "$pid"; fail "watcher beacon missing while absorbing"; }
   m1=$(file_mtime "$state/.last-watcher-beat")
   # A second benign signal keeps it absorbing; the beacon must keep advancing.
   printf 'working: b\n' >> "$status_file"
   wait_live "$pid" 20 || { reap "$pid"; fail "watcher exited while absorbing a second benign signal"; }
-  m2=$(file_mtime "$state/.last-watcher-beat")
-  now=$(date +%s)
-  if [ -z "$m1" ] || [ -z "$m2" ]; then
+  # Freshness is asserted the same way: poll until the beacon shows a touch that is
+  # both no older than m1 and recent, bounded by the scaled ticks. A beacon that
+  # truly went stale while absorbing still fails - the loop just stops charging the
+  # watcher for the host's slow poll cycle.
+  m2=
+  i=0
+  while [ "$i" -lt "$WATCH_EXIT_TICKS" ]; do
+    m2=$(file_mtime "$state/.last-watcher-beat")
+    now=$(date +%s)
+    if [ -n "$m2" ] && [ "$m2" -ge "$m1" ] && [ "$(( now - m2 ))" -lt 10 ]; then break; fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if [ -z "$m2" ]; then
     reap "$pid"
     fail "watcher beacon missing while absorbing"
   fi
   [ "$m2" -ge "$m1" ] || { reap "$pid"; fail "beacon mtime regressed while absorbing"; }
+  now=$(date +%s)
   [ "$(( now - m2 ))" -lt 10 ] || { reap "$pid"; fail "beacon went stale while absorbing (age $(( now - m2 ))s)"; }
   [ ! -s "$state/.wake-queue" ] || { reap "$pid"; fail "absorbing benign signals enqueued a wake"; }
   reap "$pid"

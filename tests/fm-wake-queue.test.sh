@@ -25,7 +25,10 @@ TMP_ROOT=$(fm_test_tmproot fm-wake-tests)
 # because the suites that wait to prove a watcher does NOT exit would then burn four
 # times the wall clock on every negative case.
 case "$(uname -s 2>/dev/null)" in
-  MINGW*|MSYS*|CYGWIN*) WATCH_EXIT_TICKS=160 ;;
+  # 400, not 160: one idle watcher poll measures ~12s on a real Windows host, so
+  # 16s left almost no margin (see fm-watch-triage.test.sh for the same constant
+  # and rationale). A passing wait never runs the full budget.
+  MINGW*|MSYS*|CYGWIN*) WATCH_EXIT_TICKS=400 ;;
   *) WATCH_EXIT_TICKS=40 ;;
 esac
 

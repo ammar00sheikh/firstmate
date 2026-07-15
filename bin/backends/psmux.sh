@@ -156,21 +156,55 @@ fm_backend_psmux_kill() {  # <target>
 
 # --- paths ------------------------------------------------------------------
 
-# fm_backend_psmux_current_path: the pane's cwd, normalized from psmux's NATIVE
-# form (`E:\Waselni\...`) to the MSYS form the rest of firstmate compares against
-# (difference 4). This is THE path boundary for this backend: normalizing here
-# means fm-spawn.sh's worktree discovery and its fail-closed isolation guard - a
-# string comparison that decides whether a crewmate may launch at all - never see a
-# path flavor they cannot match.
+# fm_backend_psmux_current_path: the pane's cwd, normalized to the MSYS form the
+# rest of firstmate compares against (difference 4).
+#
+# DIFFERENCE 6: psmux's #{pane_current_path} is FROZEN at the pane's spawn
+# directory. It never tracks the foreground shell's cd (verified live: the pane's
+# prompt sat inside a treehouse worktree while psmux still reported the project
+# dir; #{pane_current_command} DOES track, reporting the nested bash). tmux reads
+# the foreground process's cwd from the OS; psmux evidently records the initial
+# one. A passive read is therefore USELESS for fm-spawn.sh's worktree discovery,
+# which polls exactly this op waiting for the cwd to MOVE - on psmux it never can,
+# so every spawn died with "treehouse get did not enter a worktree".
+#
+# So on psmux this op ASKS THE SHELL ITSELF: it types a nonce-marked `echo ...$PWD`
+# into the pane and captures the expanded answer. That is safe precisely because
+# this op is only consumed pre-launch (fm-spawn's discovery and isolation guard run
+# while the pane is a bare shell); it is additionally gated on the pane's foreground
+# being a bare shell, so a future post-launch caller can never type into a live
+# agent - it falls back to the frozen native read instead. The probe rides the
+# swallowed-keystroke reality too (see bootstrap above): a lost echo just means an
+# empty answer this poll, and fm-spawn's once-per-second retry sends a fresh probe.
 fm_backend_psmux_current_path() {  # <target>
-  local raw
+  local raw nonce out i
   # Gated: an ungated read of a dead target would return the ACTIVE pane's cwd, and
   # fm-spawn.sh feeds this straight into worktree discovery - it would happily adopt
   # firstmate's own pane path as the crewmate's worktree.
   fm_backend_psmux_target_ready "$1" || return 0
-  raw=$(psmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null) || return 0
-  [ -n "$raw" ] || return 0
-  cygpath -u "$raw" 2>/dev/null || printf '%s' "$raw"
+  case "$(psmux display-message -p -t "$1" '#{pane_current_command}' 2>/dev/null)" in
+    bash|sh|dash|ash|zsh|ksh|mksh)
+      nonce="${RANDOM}${RANDOM}"
+      psmux send-keys -t "$1" "echo __FM_CWD_${nonce}__:\$PWD" Enter 2>/dev/null || return 0
+      for i in 1 2 3 4; do
+        # The typed COMMAND also appears in the capture, but with a literal $PWD and
+        # behind a prompt; only the OUTPUT form starts the line with the marker.
+        out=$(psmux capture-pane -p -t "$1" 2>/dev/null \
+          | grep "^__FM_CWD_${nonce}__:" | grep -v '\$PWD' | tail -1)
+        [ -n "$out" ] && break
+        sleep 0.5
+      done
+      [ -n "$out" ] || return 0
+      printf '%s' "${out#__FM_CWD_${nonce}__:}"
+      ;;
+    *)
+      # Not a bare POSIX shell (agent already live, or still PowerShell): never type
+      # into the pane. The frozen native read is all psmux offers here.
+      raw=$(psmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null) || return 0
+      [ -n "$raw" ] || return 0
+      cygpath -u "$raw" 2>/dev/null || printf '%s' "$raw"
+      ;;
+  esac
 }
 
 fm_backend_psmux_current_command() {  # <target>

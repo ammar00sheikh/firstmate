@@ -43,7 +43,7 @@ If `$TMUX` won the detection race, firstmate running inside psmux would auto-sel
 
 ## Verified differences from tmux
 
-Each was verified against the real binary. **Every one of them fails silently** — psmux returns exit 0 in all five cases — which is what makes them worth writing down.
+Each was verified against the real binary. **Every one of them fails silently** — psmux returns exit 0 in every case — which is what makes them worth writing down.
 
 ### 1. `new-window -P -F '#{window_id}'` exits 0 and prints nothing
 
@@ -89,6 +89,19 @@ Unguarded, that is not a stale read but a **misdelivery**: a send aimed at a tor
 `list-windows` is the only surface that tells the truth, so **every** operation in the adapter gates on `fm_backend_psmux_target_ready` first.
 On a dead target: capture, send, and `current_path` refuse; `composer_state` reports `unknown`; `send_text_submit` reports `send-failed`.
 This is why each op is wrapped rather than calling `psmux` directly.
+
+### 6. `#{pane_current_path}` is frozen at the pane's spawn directory
+
+It never tracks the foreground shell's `cd` (verified live: a pane's prompt sat inside a treehouse worktree while psmux still reported the project directory; `#{pane_current_command}` **does** track, reporting the nested `bash`).
+A passive read is therefore useless for `fm-spawn.sh`'s worktree discovery, which polls the pane cwd waiting for it to move — on psmux it never can, and every spawn died with "treehouse get did not enter a worktree".
+
+`fm_backend_psmux_current_path` instead **asks the shell itself**: it types a nonce-marked `echo …$PWD` into the pane and captures the expanded answer.
+Safe because the op is only consumed pre-launch, and additionally gated on the pane's foreground being a bare shell — a post-launch caller falls back to the frozen native read rather than typing into a live agent.
+
+### 7. Keys sent during the PowerShell→Git Bash handoff are swallowed
+
+~1 in 3 new-window panes: the pane shows bash's prompt up and healthy while a marker `echo` sent 1–2s after the launch simply never ran — the keystrokes landed in the dying PowerShell's buffer.
+A re-sent probe recovered every observed case, so `fm_backend_psmux_bootstrap_shell` re-sends its readiness probe every 5s instead of waiting once; a wait-only loop turns a lost keystroke into a spawn failure.
 
 ## Known gaps
 

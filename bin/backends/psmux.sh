@@ -51,8 +51,20 @@ export FM_TMUX_BIN
 FM_PSMUX_BASH="${FM_PSMUX_BASH:-C:\\Program Files\\Git\\bin\\bash.exe}"
 
 # How long to wait for that shell to come up before driving the pane.
+#
+# The timeout is generous ON PURPOSE. An idle box reaches a POSIX shell in a couple of
+# seconds, but firstmate's own batch dispatch (`fm-spawn.sh id1=repo1 id2=repo2 ...`)
+# opens several panes AT ONCE, and each one pays Windows' process-spawn cost to start a
+# Git Bash LOGIN shell (-l, so it reads the profile). Under that self-inflicted load the
+# old 20s budget was measurably exceeded, and blowing it is not a slow spawn - it aborts
+# the crewmate spawn outright.
+#
+# The two failure modes are not symmetric: waiting too long on a genuinely wrong
+# FM_PSMUX_BASH only makes a hard error slower to surface (and it still surfaces, with a
+# message naming the fix), while waiting too little kills a perfectly good crewmate on a
+# busy machine. Bias toward the recoverable one.
 FM_PSMUX_SHELL_SETTLE="${FM_PSMUX_SHELL_SETTLE:-1}"
-FM_PSMUX_SHELL_TIMEOUT="${FM_PSMUX_SHELL_TIMEOUT:-20}"
+FM_PSMUX_SHELL_TIMEOUT="${FM_PSMUX_SHELL_TIMEOUT:-60}"
 
 # --- the stale-target gate (difference 5, and the dangerous one) -------------
 #
@@ -201,6 +213,16 @@ fm_backend_psmux_bootstrap_shell() {  # <target>
     fi
     sleep 1
     waited=$((waited + 1))
+    # RE-SEND the probe, do not merely keep waiting for the first one. Keys sent
+    # during the PowerShell->bash handoff are SWALLOWED (verified empirically:
+    # ~1 in 3 new-window panes shows bash's prompt up and healthy while the
+    # marker echo sent 1-2s after the launch simply never ran - and a re-sent
+    # probe recovered 4/4 wedges). A marker that was never typed can never be
+    # echoed, so a wait-only loop turns a lost keystroke into a spawn failure.
+    # Re-echoing into a live bash is idempotent and harmless.
+    if [ $((waited % 5)) -eq 0 ]; then
+      psmux send-keys -t "$target" "echo $marker-ok" Enter 2>/dev/null || true
+    fi
   done
   echo "error: psmux pane $target did not reach a POSIX shell within ${FM_PSMUX_SHELL_TIMEOUT}s (tried '$FM_PSMUX_BASH'; set FM_PSMUX_BASH if Git Bash lives elsewhere)" >&2
   return 1

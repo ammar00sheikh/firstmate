@@ -141,16 +141,35 @@ if [ "$MUX" = psmux ]; then
     "& '${FM_PSMUX_BASH:-C:\\Program Files\\Git\\bin\\bash.exe}' -l" Enter
   sleep 2
   "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" "echo $ready_marker-ok" Enter
+  # 60s, matching bin/backends/psmux.sh's FM_PSMUX_SHELL_TIMEOUT default: starting a
+  # Git Bash LOGIN shell pays Windows' process-spawn cost, and under load (a busy CI
+  # host, or the suite's own parallel panes) the old 20s budget was measurably blown
+  # by a pane that came up healthy moments later. Waiting longer costs a passing run
+  # nothing - the loop breaks the moment the marker appears.
   i=0
-  while [ "$i" -lt 20 ]; do
+  while [ "$i" -lt 60 ]; do
     if "$MUX_BIN" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null \
         | grep -qx -- "$ready_marker-ok"; then
       break
     fi
     sleep 1
     i=$((i + 1))
+    # Re-send the probe: keys sent during the PowerShell->bash handoff are
+    # SWALLOWED (~1 in 3 panes; bin/backends/psmux.sh documents the evidence), so
+    # a marker typed once into the gap never echoes no matter how long the wait.
+    if [ $((i % 5)) -eq 0 ]; then
+      "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" "echo $ready_marker-ok" Enter 2>/dev/null || true
+    fi
   done
-  [ "$i" -lt 20 ] || fail "supervisor pane never reached a POSIX shell (tried Git Bash at ${FM_PSMUX_BASH:-C:\\Program Files\\Git\\bin\\bash.exe})"
+  # On failure, dump what the pane actually shows: "never reached a POSIX shell" alone
+  # cannot distinguish a wrong FM_PSMUX_BASH path (PowerShell error visible), a pane
+  # that never executed anything (blank prompt - resource starvation), or a shell that
+  # came up slowly (marker visible but late). Each has a different fix.
+  if [ "$i" -ge 60 ]; then
+    echo "--- supervisor pane content at failure:" >&2
+    "$MUX_BIN" -L "$SOCKET" capture-pane -p -t "$SUPERVISOR_PANE" 2>/dev/null | grep -v '^$' | tail -15 >&2
+    fail "supervisor pane never reached a POSIX shell (tried Git Bash at ${FM_PSMUX_BASH:-C:\\Program Files\\Git\\bin\\bash.exe})"
+  fi
   "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" clear Enter
   sleep 1
 fi
@@ -370,8 +389,21 @@ test_scenario_a() {
   "$MUX_BIN" -L "$SOCKET" send-keys -t "$SUPERVISOR_PANE" Enter
   sleep 0.5
 
-  # Wait for the daemon to retry injection (housekeeping tick = 1s).
-  sleep 6
+  # Wait for the daemon to retry injection (housekeeping tick = 1s). POLL, don't
+  # bet on a fixed sleep: this file's own header documents that a fixed sleep loses
+  # on Windows, where one housekeeping cycle's work (watcher child, pane read, mux
+  # send) costs seconds of process-spawn tax - 6s covered barely one retry there.
+  # The bounded poll waits for BOTH expected log lines; the asserts below remain
+  # the real verdict, so a digest that never arrives still fails after the budget.
+  i=0
+  while [ "$i" -lt "$DIGEST_TICKS" ]; do
+    if grep -q 'human draft text' "$LOG_FILE" 2>/dev/null \
+        && grep -q 'Supervisor escalate' "$LOG_FILE" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
 
   # Assert: human text was submitted alone (as a user message).
   grep -q 'human draft text' "$LOG_FILE" \

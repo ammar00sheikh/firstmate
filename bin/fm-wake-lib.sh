@@ -258,11 +258,22 @@ fm_lock_remove_path() {
 }
 
 fm_lock_mid_acquire_is_fresh() {
-  local lockdir=$1 pid=$2 mid_acquire_stale
+  local lockdir=$1 pid=$2 mid_acquire_stale floor
   case "$pid" in
     ''|*[!0-9]*)
+      # The floor covers the acquirer's own mkdir -> pid-write window. On POSIX
+      # that is milliseconds and 2s is generous; on Windows every file op and
+      # subprocess in fm_lock_try_create pays spawn tax, so under load the window
+      # itself can approach 2s - and misreading a LIVE mid-acquire as stale steals
+      # a healthy singleton's lock. Widen the floor there: the failure directions
+      # are not symmetric (an extra poll of patience is benign, a stolen live lock
+      # is not), and this lib fails safe by design.
+      case "$(uname -s 2>/dev/null)" in
+        MINGW*|MSYS*|CYGWIN*) floor=5 ;;
+        *) floor=2 ;;
+      esac
       mid_acquire_stale=$FM_LOCK_STALE_AFTER
-      [ "$mid_acquire_stale" -lt 2 ] && mid_acquire_stale=2
+      [ "$mid_acquire_stale" -lt "$floor" ] && mid_acquire_stale=$floor
       [ "$(fm_path_age "$lockdir")" -lt "$mid_acquire_stale" ]
       return
       ;;

@@ -257,7 +257,7 @@ test_lock_stale_steal_single_winner_under_concurrency() {
 }
 
 test_lock_live_steal_mutex_is_not_reclaimed() {
-  local dir state lockdir dead holder_file holder out i lockpid stealpid
+  local dir state lockdir dead holder_file holder out i lockpid stealpid hold_secs
   dir=$(make_case lock-live-stealer)
   state="$dir/state"
   lockdir="$state/.contend.lock"
@@ -265,13 +265,22 @@ test_lock_live_steal_mutex_is_not_reclaimed() {
   dead=$(dead_pid)
   mkdir "$lockdir"
   printf '%s\n' "$dead" > "$lockdir/pid"
+  # The holder's live window must OUTLAST the prober's startup: the probe below
+  # spawns a fresh bash and sources the lib before try_acquire ever runs, which is
+  # milliseconds on POSIX but 1-2.5s on Windows. With a 2s hold, the mutex was often
+  # already RELEASED by the time the probe looked - so the steal it observed was
+  # legitimate, and the test misread correct behavior as a stolen live mutex.
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) hold_secs=12 ;;
+    *) hold_secs=2 ;;
+  esac
   FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
     fm_lock_try_acquire "$2.steal" || exit 7
     printf "%s\n" "${BASHPID:-$$}" > "$3"
-    sleep 2
+    sleep "$4"
     fm_lock_release "$2.steal"
-  ' _ "$LIB" "$lockdir" "$holder_file" &
+  ' _ "$LIB" "$lockdir" "$holder_file" "$hold_secs" &
   holder=$!
   i=0
   while [ "$i" -lt 50 ] && [ ! -s "$holder_file" ]; do
@@ -331,8 +340,15 @@ test_lock_empty_pid_uses_minimum_grace() {
   state="$dir/state"
   lockdir="$state/.contend.lock"
   mkdir "$lockdir"
+  # The touch happens INSIDE the probe, immediately before try_acquire: the case
+  # under test is "the lockdir was created moments ago" - but the probe's own bash
+  # spawn + lib sourcing costs 1-2.5s on Windows, so a touch done by the parent
+  # before spawning would already be older than the mid-acquire grace by the time
+  # try_acquire looks. Resetting the mtime at the last instant measures the grace
+  # itself, not the host's process-spawn latency.
   out=$(FM_LOCK_STALE_AFTER=0 FM_STATE_OVERRIDE="$state" bash -c '
     . "$1"
+    touch "$2"
     if fm_lock_try_acquire "$2"; then rc=0; else rc=1; fi
     printf "rc=%s held=%s\n" "$rc" "${FM_LOCK_HELD_PID:-}"
   ' _ "$LIB" "$lockdir")

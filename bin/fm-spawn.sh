@@ -1216,6 +1216,15 @@ spawn_send_text_line() {  # <target> <text>
     cmux) fm_backend_cmux_send_text_line "$1" "$2" "$W" ;;
   esac
 }
+# spawn_host_is_windows: true only on an MSYS/MinGW/Cygwin host, where no
+# backend can report a subshell's cwd (see the worktree-discovery poll below).
+# FM_SPAWN_UNAME exists so tests can pin the answer without a real host.
+spawn_host_is_windows() {
+  case "${FM_SPAWN_UNAME:-$(uname -s 2>/dev/null)}" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 spawn_current_path() {  # <target>
   case "$BACKEND" in
     tmux) fm_backend_tmux_current_path "$1" ;;
@@ -1317,8 +1326,45 @@ if [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   # a mismatch just becomes the new candidate rather than resetting the wait, so a
   # pane that is already settled by the first real read only costs the one existing
   # inter-poll sleep as confirmation, not a whole extra cycle on top.
+  #
+  # WINDOWS: no backend can answer this poll, because no backend can see a
+  # SUBSHELL's cwd there (verified 2026-07-21 on Windows 11): herdr's `pane get`
+  # reports foreground_cwd/pid/title as null outright, and tmux 3.3.6's
+  # #{pane_current_path} keeps reporting the pane's ORIGINAL directory after
+  # `treehouse get` enters its worktree subshell. Both are platform limits, not
+  # adapter bugs, so no backend-side fix exists. Ask the shell that actually
+  # knows instead: have the pane write its own `pwd` to a file this process can
+  # read. The probe is self-synchronizing - typed input is consumed by whichever
+  # shell owns the tty when it reaches a prompt, so the file lands with the
+  # WORKTREE path once treehouse's subshell is live. It is re-sent periodically
+  # because the pre-treehouse shell (PowerShell on Windows) may swallow the
+  # first one and answer with the project directory, which simply fails the
+  # !=PROJ_ABS_REAL check below and retries. A probe answer is the shell
+  # reporting its OWN pwd, not a backend's possibly stale pane read, so it is
+  # accepted on one read and skips the two-consecutive-reads confirmation.
+  CWD_PROBE=""
+  if spawn_host_is_windows; then
+    CWD_PROBE="$DATA/$ID/.worktree-cwd"
+    rm -f "$CWD_PROBE"
+    spawn_send_text_line "$WT_TARGET" "pwd > \"$CWD_PROBE\""
+  fi
+
   candidate=""
-  for _ in $(seq 1 60); do
+  for i in $(seq 1 60); do
+    if [ -n "$CWD_PROBE" ]; then
+      if [ -s "$CWD_PROBE" ]; then
+        # Last non-empty line, CR-stripped: a PowerShell answer is a formatted
+        # table rather than a bare path, and simply never matches a real dir.
+        p=$(tr -d '\r' < "$CWD_PROBE" | grep -v '^[[:space:]]*$' | tail -n 1)
+        if [ -n "$p" ] && [ -d "$p" ] && [ "$(real_path_or_raw "$p")" != "$PROJ_ABS_REAL" ]; then
+          WT="$p"
+          break
+        fi
+      fi
+      if [ "$(( i % 5 ))" -eq 0 ]; then
+        spawn_send_text_line "$WT_TARGET" "pwd > \"$CWD_PROBE\"" || true
+      fi
+    fi
     p=$(spawn_current_path "$WT_TARGET" || true)
     if [ -n "$p" ]; then
       p_real=$(real_path_or_raw "$p")
@@ -1336,6 +1382,7 @@ if [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     fi
     sleep 1
   done
+  [ -z "$CWD_PROBE" ] || rm -f "$CWD_PROBE"
   if [ -z "$WT" ]; then
     echo "error: treehouse get did not enter a worktree within 60s; inspect window $T" >&2
     exit 1

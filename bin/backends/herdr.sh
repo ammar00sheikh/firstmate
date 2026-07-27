@@ -1884,10 +1884,54 @@ fm_backend_herdr_target_ready() {  # <target>
 # `.result.pane.foreground_cwd` tracks the ACTUALLY RUNNING foreground
 # process's cwd instead, which is what changes when `treehouse get` enters its
 # worktree subshell - confirmed live against a real treehouse acquisition.
+#
+# WINDOWS EXCEPTION (verified 2026-07-21 against herdr 0.7.4-preview, protocol
+# 16, on Windows 11): `pane get` reports `foreground_cwd: null` there - along
+# with `pid` and `title` - because herdr's foreground-process introspection is
+# Unix-only. Reading only `foreground_cwd` therefore returns empty forever and
+# fm-spawn.sh's poll aborts with "treehouse get did not enter a worktree within
+# 60s". On Windows the `cwd` field carries the pitfall's OPPOSITE property: it
+# is NOT frozen, it tracks the pane's live directory (verified by `cd`-ing a
+# real pane and re-reading it). So `cwd` is a correct fallback THERE and only
+# there - on Unix it stays frozen and must never be trusted, or the poll would
+# read the pane's original directory as if it were the acquired worktree.
+# Windows herdr also reports native `C:\...` paths, while fm-spawn.sh compares
+# against an MSYS-style `/c/...` PROJ_ABS_REAL, so the fallback is translated.
+fm_backend_herdr_is_windows() {
+  case "${FM_BACKEND_HERDR_UNAME:-$(uname -s 2>/dev/null)}" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# fm_backend_herdr_native_path_to_posix: translate a native Windows path to the
+# MSYS/Cygwin form every caller compares against. Anything already POSIX (and
+# every path on a Unix host) passes through byte-identical.
+fm_backend_herdr_native_path_to_posix() {  # <path>
+  local path=$1 drive rest
+  case "$path" in
+    [A-Za-z]:[\\/]*)
+      if command -v cygpath >/dev/null 2>&1; then
+        cygpath -u "$path" 2>/dev/null && return 0
+      fi
+      drive=$(printf '%s' "${path%%:*}" | tr 'A-Z' 'a-z')
+      rest=$(printf '%s' "${path#*:}" | tr '\\' '/')
+      printf '/%s%s\n' "$drive" "$rest"
+      ;;
+    *) printf '%s\n' "$path" ;;
+  esac
+}
+
 fm_backend_herdr_current_path() {  # <target>
   fm_backend_herdr_target_ready "$1" || return 0
-  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null \
-    | jq -r '.result.pane.foreground_cwd // empty' 2>/dev/null
+  local pane_json path
+  pane_json=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null) || return 0
+  path=$(printf '%s' "$pane_json" | jq -r '.result.pane.foreground_cwd // empty' 2>/dev/null)
+  if [ -z "$path" ] && fm_backend_herdr_is_windows; then
+    path=$(printf '%s' "$pane_json" | jq -r '.result.pane.cwd // empty' 2>/dev/null)
+  fi
+  [ -n "$path" ] || return 0
+  fm_backend_herdr_native_path_to_posix "$path"
 }
 
 # fm_backend_herdr_send_text_line: send one line of TEXT then submit,

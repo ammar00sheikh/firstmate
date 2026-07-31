@@ -467,3 +467,70 @@ The host-tool sequence was:
 Observed guarantee: a Desktop-owned thread can write Firstmate lifecycle files when the prompt provides an authorized absolute path, and create, send, read, and archive work at the Desktop host-tool layer.
 The missing guarantee remains a supported shell-callable bridge that lets Firstmate perform those operations against the same visible Desktop endpoint.
 App-server partial methods and raw socket experiments do not satisfy that bridge contract.
+
+## Windows (MSYS/Git Bash) - experimental
+
+The Windows-port guarantees below were verified live on 2026-07-31 on Windows 10 Pro 10.0.19045 under Git Bash (MSYS) with git 2.40.1.windows.1, inside a real Claude Code session.
+Raw process ids from the live session are genericized to `<pid>` placeholders per this record's evidence rules; the full transcripts remain in the task's PR evidence.
+
+### Session-lock harness ancestry (bin/fm-session-lock-lib.sh)
+
+The msys ps capability probe fails as designed, which selects the two-segment Windows walk:
+
+```sh
+ps -o comm= -p $$   # msys ps: "unknown option -- o", exit 1
+cat /proc/$$/winpid
+```
+
+The two-segment walk resolved the real harness through the native chain msys ps cannot see:
+
+```text
+<winpid-1>  bash.exe      "C:\Program Files\Git\bin\..\usr\bin\bash.exe" -c ...
+<winpid-2>  bash.exe      "C:\Program Files\Git\bin\bash.exe" -c ...
+<winpid-3>  claude.exe    claude  --dangerously-skip-permissions
+<winpid-4>  cmd.exe       C:\WINDOWS\system32\cmd.exe
+<winpid-5>  treehouse.exe "C:\...\treehouse.exe" get
+```
+
+`fm_harness_ancestry_pid` printed the claude.exe winpid; `fm_harness_pid_alive` accepted it, rejected a live non-harness (explorer.exe), a dead pid, and a non-numeric value.
+`bin/fm-lock.sh` then acquired, re-acquired, and reported the lock against that pid; a staged dead holder was stolen, a staged live non-harness holder read `lock: stale (pid <pid> dead or not a harness)`, and `fm_session_lock_owned_by_self` returned owned.
+The /proc msys segment exists because the Win32 parent chain is not walkable across msys processes: a live bash's recorded Win32 parent had no `Win32_Process` row (Cygwin fork/exec stub image), reproduced with a one-off CIM walk that printed `MISS:<pid>` at that hop.
+
+### No-flash hidden runner (bin/fm-hidden-lib.sh)
+
+```sh
+. bin/fm-hidden-lib.sh
+fm_hidden_run git --version
+out=$(fm_hidden_run git -C . rev-parse --abbrev-ref HEAD)
+fm_hidden_run git -C /nonexistent status
+```
+
+Observed output:
+
+```text
+git version 2.40.1.windows.1        # rc=0, via wscript window style 0
+captured=[fm/win-fixes-m5] rc=0
+fatal: cannot change to '...': No such file or directory   # rc=128 propagated
+```
+
+Gate semantics verified in the same session: no command shadows without `FM_HIDDEN_NATIVE=1`, none on a pinned Linux host, all eight shadows on a pinned Windows host, and `FM_HIDDEN_DISABLE=1` suppresses them.
+
+### DOS 8.3 space defense (bin/fm-spawn.sh spawn_win_cmd_value)
+
+```sh
+cygpath -d "C:\Users\<user>\AppData\Local\Temp\fm test dir"
+```
+
+Observed output:
+
+```text
+C:\Users\<user>\AppData\Local\Temp\FMTEST~1
+```
+
+### Tri-shell claude launch (bin/fm-spawn.sh WIN_CMD_LAUNCH)
+
+The validation pipeline's test step executed the exact typed `cmd /c` launch line under cmd.exe, bash, and PowerShell panes on this host on 2026-07-31.
+Observed: only cmd.exe satisfies the full contract; msys bash path-converts the bare `/c` flag so an interactive cmd starts and claude never launches (manual workarounds verified in that session: `cmd //c` or `MSYS_NO_PATHCONV=1`), and PowerShell launches claude but loses GOTMPDIR.
+The cmd.exe-pane assumption and failure signatures are owned by the launch comment in `bin/fm-spawn.sh`; a per-shell probe launch is deferred follow-up work.
+
+The older dated claims embedded in code comments (2026-07-15 psmux frozen pane path and msys ps/ln behavior on Windows 10; 2026-07-21 herdr 0.7.4-preview protocol 16 `pane get` nulls on Windows 11) are owned by those comments; this record does not restate their transcripts.

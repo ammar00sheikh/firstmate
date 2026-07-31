@@ -42,6 +42,13 @@ export FM_GATE_REFUSE_BYPASS=1
 # re-enables it locally - it is the one suite that exercises the wrapper.
 export FM_HIDDEN_DISABLE=1
 
+# Pin the tmux backend's current-path read (bin/backends/tmux.sh) to the POSIX
+# branch for the whole suite: on a real msys host its msys gate TYPES a
+# marker-wrapped pwd probe into the pane and sleeps 0.5s per call, which would
+# pollute fake-pane command logs and break timing-sensitive assertions. A suite
+# that exercises the real probe overrides this locally.
+export FM_BACKEND_TMUX_UNAME=Linux
+
 # Resolve the repo root from this library's own location. Consumed by sourcing
 # test files, not by this library, so it reads as "unused" here.
 # shellcheck disable=SC2034

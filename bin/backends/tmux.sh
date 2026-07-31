@@ -112,7 +112,7 @@ fm_backend_tmux_create_task() {  # <session> <window-name> <proj-abs> -> prints 
 fm_backend_tmux_current_path() {  # <target>
   local p
   p=$(tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null)
-  case "$(uname -s 2>/dev/null)" in
+  case "${FM_BACKEND_TMUX_UNAME:-$(uname -s 2>/dev/null)}" in
     MINGW*|MSYS*|CYGWIN*)
       local out line marker_begin="__FM_TMUX_CWD_BEGIN__" marker_end="__FM_TMUX_CWD_END__" in_block=0 chunk="" last=""
       tmux send-keys -t "$1" "printf '%s\\n' '$marker_begin'; pwd; printf '%s\\n' '$marker_end'" Enter 2>/dev/null || { printf '%s\n' "$p"; return 0; }

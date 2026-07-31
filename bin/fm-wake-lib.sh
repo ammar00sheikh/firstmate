@@ -65,13 +65,23 @@ fm_pid_identity() {
     # entirely ("unknown option -- o", exit 1), so the portable identity read
     # above can never succeed there and every watcher would be rejected as an
     # identity mismatch. msys ps -p prints fixed columns
-    # (PID PPID PGID WINPID TTY UID STIME COMMAND); WINPID+STIME+COMMAND is a
-    # stable start-time+image identity equivalent to lstart+command. Both the
-    # write side (fm-watch.sh's pid-identity lock file) and every re-read go
-    # through this same function, so the two formats never mix for one lock.
+    # (PID PPID PGID WINPID TTY UID STIME COMMAND); the identity is WINPID plus
+    # the full COMMAND tail, sliced at the header's COMMAND column offset.
+    # STIME is deliberately EXCLUDED: msys ps renders it HH:MM:SS for processes
+    # started today but "MMM DD" for older ones, so a field- or text-based read
+    # that includes it changes across the day boundary and would evict a live
+    # watcher. Both the write side (fm-watch.sh's pid-identity lock file) and
+    # every re-read go through this same function, so the two formats never mix
+    # for one lock.
     case "$(uname -s 2>/dev/null)" in
       MINGW*|MSYS*|CYGWIN*)
-        out=$(ps -p "$pid" 2>/dev/null | awk 'NR==2 {print $4, $7, $8}')
+        out=$(ps -p "$pid" 2>/dev/null | awk '
+          NR==1 { col = index($0, "COMMAND") }
+          NR==2 {
+            cmd = col ? substr($0, col) : $NF
+            sub(/[[:space:]]+$/, "", cmd)
+            print $4, cmd
+          }')
         ;;
     esac
   fi

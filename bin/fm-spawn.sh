@@ -1798,8 +1798,8 @@ if [ "$WIN_CMD_LAUNCH" -eq 1 ]; then
       "$BACKEND" "$T" "$WIN_CLAUDE_POINTER" "${FM_CLAUDE_WIN_SUBMIT_RETRIES:-3}" \
       "${FM_CLAUDE_WIN_SUBMIT_SLEEP:-0.5}" "${FM_CLAUDE_WIN_SUBMIT_SETTLE:-0}" "$W") \
       || WIN_CLAUDE_VERDICT=send-failed
-    if [ "$WIN_CLAUDE_VERDICT" = send-failed ]; then
-      echo "warning: claude launched but the brief pointer could not be submitted; handle any dialog in window $T and send: $WIN_CLAUDE_POINTER" >&2
+    if [ "$WIN_CLAUDE_VERDICT" != empty ]; then
+      echo "warning: claude launched but brief pointer delivery was not confirmed (verdict: $WIN_CLAUDE_VERDICT); handle any dialog in window $T and send: $WIN_CLAUDE_POINTER" >&2
     fi
   else
     echo "warning: claude did not show a ready composer within the wait; brief pointer NOT delivered - handle any trust dialog in window $T and send: $WIN_CLAUDE_POINTER" >&2

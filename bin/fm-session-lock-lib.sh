@@ -117,7 +117,13 @@ fm_harness_ancestry_rows() {
 # expect (its ^pi$ anchor would never match "pi.exe"), so the basename is
 # stripped of one trailing .exe before matching - a no-op on POSIX comms.
 fm_harness_ancestry_pid() {
-  local pid comm args best='' bc extending=0 hit=0 is_claude=0
+  local pid comm args best='' bc extending=0 hit=0 is_claude=0 rows
+  # Buffer the bounded row set (at most 16 per segment) before matching: the
+  # matching loop breaks early on a hit, and reading live from a process
+  # substitution would leave the abandoned rows writer to die on SIGPIPE with
+  # "printf: write error: Broken pipe" noise on stderr - observed polluting
+  # the Stop auto-arm's clean-close silence contract in CI.
+  rows=$(fm_harness_ancestry_rows) || return 1
   while IFS=$'\t' read -r pid comm args; do
     bc=$(basename -- "$comm")
     bc=${bc%.exe}
@@ -146,7 +152,9 @@ fm_harness_ancestry_pid() {
     elif [ "$extending" -eq 1 ]; then
       break
     fi
-  done < <(fm_harness_ancestry_rows)
+  done <<EOF
+$rows
+EOF
   [ -n "$best" ] && { echo "$best"; return 0; }
   return 1
 }

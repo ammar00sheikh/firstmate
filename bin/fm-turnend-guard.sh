@@ -85,7 +85,7 @@ done
 # native-helper shadows stop console flashes (bin/fm-hidden-lib.sh).
 export FM_HIDDEN_NATIVE=1
 # shellcheck source=bin/fm-hidden-lib.sh
-. "$SCRIPT_DIR/fm-hidden-lib.sh"
+[ ! -f "$SCRIPT_DIR/fm-hidden-lib.sh" ] || . "$SCRIPT_DIR/fm-hidden-lib.sh"
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-primary-scope-lib.sh

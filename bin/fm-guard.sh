@@ -38,7 +38,7 @@ STALE_BANNER_MARKER="$STATE/.guard-watcher-stale-banner"
 # shadows stop each git/tmux/gh call from flashing a console (bin/fm-hidden-lib.sh).
 export FM_HIDDEN_NATIVE=1
 # shellcheck source=bin/fm-hidden-lib.sh
-. "$SCRIPT_DIR/fm-hidden-lib.sh"
+[ ! -f "$SCRIPT_DIR/fm-hidden-lib.sh" ] || . "$SCRIPT_DIR/fm-hidden-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-tangle-lib.sh

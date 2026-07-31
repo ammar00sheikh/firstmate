@@ -63,7 +63,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shadows stop console flashes here and in the watcher child (bin/fm-hidden-lib.sh).
 export FM_HIDDEN_NATIVE=1
 # shellcheck source=bin/fm-hidden-lib.sh
-. "$SCRIPT_DIR/fm-hidden-lib.sh"
+[ ! -f "$SCRIPT_DIR/fm-hidden-lib.sh" ] || . "$SCRIPT_DIR/fm-hidden-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 

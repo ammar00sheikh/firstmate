@@ -59,7 +59,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # Hidden native-helper shadows when a background parent (watcher, daemon)
 # exported FM_HIDDEN_NATIVE=1; inert otherwise (bin/fm-hidden-lib.sh).
 # shellcheck source=bin/fm-hidden-lib.sh
-. "$SCRIPT_DIR/fm-hidden-lib.sh"
+[ ! -f "$SCRIPT_DIR/fm-hidden-lib.sh" ] || . "$SCRIPT_DIR/fm-hidden-lib.sh"
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$SCRIPT_DIR/fm-tmux-lib.sh"
 # shellcheck source=bin/fm-backend.sh

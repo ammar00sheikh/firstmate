@@ -66,7 +66,7 @@ mkdir -p "$STATE"
 # shadows; POSIX hosts and interactive call paths are unaffected.
 export FM_HIDDEN_NATIVE=1
 # shellcheck source=bin/fm-hidden-lib.sh
-. "$SCRIPT_DIR/fm-hidden-lib.sh"
+[ ! -f "$SCRIPT_DIR/fm-hidden-lib.sh" ] || . "$SCRIPT_DIR/fm-hidden-lib.sh"
 
 # The native event fast-path and only its true dependencies have one narrow
 # production owner. The Herdr event-wait smoke test consumes this same owner

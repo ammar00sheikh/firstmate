@@ -155,7 +155,7 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shadows stop each tmux/git/gh call from flashing a console (bin/fm-hidden-lib.sh).
 export FM_HIDDEN_NATIVE=1
 # shellcheck source=bin/fm-hidden-lib.sh
-. "$FM_DAEMON_DIR/fm-hidden-lib.sh"
+[ ! -f "$FM_DAEMON_DIR/fm-hidden-lib.sh" ] || . "$FM_DAEMON_DIR/fm-hidden-lib.sh"
 
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$FM_DAEMON_DIR/fm-tmux-lib.sh"

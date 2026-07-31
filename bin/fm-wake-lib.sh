@@ -76,11 +76,17 @@ fm_pid_identity() {
     case "$(uname -s 2>/dev/null)" in
       MINGW*|MSYS*|CYGWIN*)
         out=$(ps -p "$pid" 2>/dev/null | awk '
-          NR==1 { col = index($0, "COMMAND") }
+          NR==1 { col = index($0, "COMMAND"); wend = index($0, "WINPID") + 5 }
           NR==2 {
             cmd = col ? substr($0, col) : $NF
             sub(/[[:space:]]+$/, "", cmd)
-            print $4, cmd
+            if (wend > 5) {
+              win = substr($0, 1, wend)
+              sub(/^.*[[:space:]]/, "", win)
+            } else {
+              win = $4
+            }
+            print win, cmd
           }')
         ;;
     esac

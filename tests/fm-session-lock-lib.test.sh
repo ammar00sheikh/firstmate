@@ -132,10 +132,15 @@ if [ -n "${FM_SESSION_LOCK_WINPID:-}" ]; then
   printf '3800\tcmd.exe\tC:\\WINDOWS\\cmd.exe\n'
   exit 0
 fi
+# A single-process probe answers with the real program's contract: an "ok"
+# sentinel line whenever the query itself succeeded, then the row if the pid
+# has one. Pid 6600 simulates a failed CIM query: no sentinel, no row.
 case "${FM_SESSION_LOCK_PID:-}" in
-  3900) printf '3900\tclaude.exe\tclaude --resume\n' ;;
-  4100) printf '4100\tpi.exe\tpi --engine\n' ;;
-  3800) printf '3800\tcmd.exe\tC:\\WINDOWS\\cmd.exe\n' ;;
+  6600) exit 1 ;;
+  3900) printf 'ok\n3900\tclaude.exe\tclaude --resume\n' ;;
+  4100) printf 'ok\n4100\tpi.exe\tpi --engine\n' ;;
+  3800) printf 'ok\n3800\tcmd.exe\tC:\\WINDOWS\\cmd.exe\n' ;;
+  *) printf 'ok\n' ;;
 esac
 exit 0
 EOF
@@ -185,5 +190,9 @@ pass "Windows liveness: non-harness process rejected"
 run_win_case "fm_harness_pid_alive 7777" \
   && fail "Windows: a pid with no Win32_Process row must read dead"
 pass "Windows liveness: missing process rejected"
+
+run_win_case "fm_harness_pid_alive 6600" \
+  || fail "Windows: a failed liveness query must fail closed and read alive"
+pass "Windows liveness: query failure fails closed as alive"
 
 echo "fm-session-lock-lib tests passed"

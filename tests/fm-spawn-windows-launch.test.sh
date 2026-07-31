@@ -140,6 +140,30 @@ test_posix_launch_is_unchanged() {
   pass "POSIX host launch behavior is byte-identical to the classic template"
 }
 
+# The tri-shell line treats shell_quote's POSIX single quotes as literal argv
+# bytes in every target shell, so a non-default model/effort must land as raw
+# flag words with no quoting anywhere on the typed cmd line.
+test_windows_launch_model_effort_flags_are_raw() {
+  local rec id out status cmd_line
+  id=winlaunch-model-z4
+  rec=$(make_case win-model "$id")
+  read_case "$rec"
+
+  out=$(run_spawn "$id" MINGW64_NT-10.0 --model opus --effort high)
+  status=$?
+  expect_code 0 "$status" "spawn should succeed with a non-default model on the pinned Windows host"
+  assert_contains "$out" "spawned $id" "spawn did not report success"
+
+  assert_grep 'claude --dangerously-skip-permissions --model opus --effort high' "$TMUX_LOG" \
+    "the cmd launch must carry the raw model and effort flag words"
+  cmd_line=$(grep -F 'cmd /c' "$TMUX_LOG" || true)
+  [ -n "$cmd_line" ] || fail "no cmd /c launch line was typed"
+  case "$cmd_line" in
+    *"'"*) fail "the typed cmd line must not carry POSIX single quotes (got: $cmd_line)" ;;
+  esac
+  pass "Windows launch embeds model/effort flags without POSIX quoting"
+}
+
 # A raw launch command is the escape hatch's documented contract: it must
 # reach the pane verbatim even when it names claude on a Windows host, never
 # replaced by the rebuilt canonical cmd launch.
@@ -166,6 +190,7 @@ test_windows_raw_launch_command_wins_verbatim() {
 
 test_windows_launch_is_cmd_compatible
 test_posix_launch_is_unchanged
+test_windows_launch_model_effort_flags_are_raw
 test_windows_raw_launch_command_wins_verbatim
 
 echo "# all fm-spawn-windows-launch tests passed"

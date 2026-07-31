@@ -36,8 +36,14 @@ fm_session_lock_ps_capable() {
 # one process is always one row.
 # shellcheck disable=SC2016  # PowerShell $vars must stay literal for powershell.exe
 FM_SESSION_LOCK_PS_WALK='$ErrorActionPreference="SilentlyContinue"; $p=[int]$env:FM_SESSION_LOCK_WINPID; for($i=0; $i -lt 16 -and $p -gt 0; $i++){ $w=Get-CimInstance Win32_Process -Filter ("ProcessId="+$p); if(-not $w){break}; $c=""+$w.CommandLine; $c=$c -replace "[`r`n`t]"," "; Write-Output ($w.ProcessId.ToString()+"`t"+$w.Name+"`t"+$c); $p=$w.ParentProcessId }'
+# The single-process probe prints an "ok" sentinel line only when the CIM
+# query itself succeeded, so a caller can tell "query succeeded, process not
+# found" (sentinel alone) apart from "query failed" (no sentinel) and fail
+# closed on the latter. A pid with no Win32_Process row is NOT a query error:
+# Get-CimInstance returns an empty result without throwing, so the sentinel
+# still prints.
 # shellcheck disable=SC2016  # PowerShell $vars must stay literal for powershell.exe
-FM_SESSION_LOCK_PS_PROC='$ErrorActionPreference="SilentlyContinue"; $w=Get-CimInstance Win32_Process -Filter ("ProcessId="+[int]$env:FM_SESSION_LOCK_PID); if($w){ $c=""+$w.CommandLine; $c=$c -replace "[`r`n`t]"," "; Write-Output ($w.ProcessId.ToString()+"`t"+$w.Name+"`t"+$c) }'
+FM_SESSION_LOCK_PS_PROC='$ErrorActionPreference="Stop"; try { $w=Get-CimInstance Win32_Process -Filter ("ProcessId="+[int]$env:FM_SESSION_LOCK_PID) } catch { exit 1 }; Write-Output "ok"; if($w){ $c=""+$w.CommandLine; $c=$c -replace "[`r`n`t]"," "; Write-Output ($w.ProcessId.ToString()+"`t"+$w.Name+"`t"+$c) }'
 
 fm_session_lock_win_ps() {  # <ps-program>; env vars carry the pid input
   command -v powershell >/dev/null 2>&1 || return 1
@@ -154,7 +160,15 @@ fm_harness_pid_alive() {
     export FM_SESSION_LOCK_PID
     row=$(fm_session_lock_win_ps "$FM_SESSION_LOCK_PS_PROC")
     unset FM_SESSION_LOCK_PID
-    [ -n "$row" ] || return 1
+    # Fail closed like the POSIX kill -0 path: only a query that provably
+    # succeeded (sentinel present) may declare the pid dead. No sentinel means
+    # powershell was missing or the CIM query failed - assume alive so the
+    # session lock is never stolen from a live harness on uncertainty.
+    case "$row" in
+      ok) return 1 ;;
+      ok$'\n'*) row=${row#ok$'\n'} ;;
+      *) return 0 ;;
+    esac
     row=${row#*$'\t'}
     name=${row%%$'\t'*}
     args=${row#*$'\t'}

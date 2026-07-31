@@ -1789,7 +1789,7 @@ if spawn_host_is_windows && [ "$HARNESS" = claude ] && [ "$LAUNCH_SOURCE" = temp
   if [ "$KIND" = secondmate ]; then
     LAUNCH="${LAUNCH}set \"FM_ROOT_OVERRIDE=\" & set \"FM_STATE_OVERRIDE=\" & set \"FM_DATA_OVERRIDE=\" & set \"FM_PROJECTS_OVERRIDE=\" & set \"FM_CONFIG_OVERRIDE=\" & set \"FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$(spawn_win_cmd_value "$FM_HOME")\" & set \"FM_HOME=$(spawn_win_cmd_value "$PROJ_ABS")\" & "
   fi
-  LAUNCH="${LAUNCH}claude --dangerously-skip-permissions ${MODELFLAG}${EFFORTFLAG}"
+  LAUNCH="${LAUNCH}claude --dangerously-skip-permissions ${MODELFLAG//\'/}${EFFORTFLAG//\'/}"
   LAUNCH="${LAUNCH% }\""
 fi
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child

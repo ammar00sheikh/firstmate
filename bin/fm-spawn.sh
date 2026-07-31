@@ -1744,7 +1744,9 @@ fi
 # encoded brief as a positional argument, so claude launches BARE and the
 # brief arrives as a pointer message once the composer is ready (the same
 # two-step delivery the kimi adapter uses). GOTMPDIR rides the same line in
-# native path form (Go on Windows is a native toolchain).
+# mixed (forward-slash) native form: Go on Windows is a native toolchain and
+# accepts C:/ paths, while a backslash form would be eaten as escape
+# characters when the pane subshell turns out to be bash.
 # Only a template-derived LAUNCH is ever replaced: a raw launch command is
 # the escape hatch's documented contract and reaches the pane verbatim.
 
@@ -1759,28 +1761,41 @@ fi
 # spaces is swapped for its space-free DOS 8.3 short form, which names the
 # same filesystem object. When the volume provides no short form (8.3
 # generation can be disabled), warn loudly and embed the original - the
-# documented residual constraint.
+# documented residual constraint. Backslashes are a second casualty of the
+# same collapse: in bash's unquoted reassembled span they are escape
+# characters and get eaten (C:\Users\... reaches cmd as C:Users...), so any
+# backslash-carrying result - the 8.3 short form always, a captain-set
+# native-form value sometimes - is normalized to cygpath -m mixed form,
+# whose forward slashes survive bash, PowerShell, and cmd unchanged and are
+# valid for Windows APIs.
 spawn_win_cmd_value() {  # <value>
-  local v=$1 short
+  local v=$1 short mixed
   case "$v" in
-    *' '*) ;;
-    *) printf '%s' "$v"; return 0 ;;
-  esac
-  short=$(cygpath -d "$v" 2>/dev/null)
-  case "$short" in
-    ''|*' '*)
-      echo "warning: '$v' contains spaces and has no space-free DOS short form; the Windows claude launch line may split mid-path" >&2
-      printf '%s' "$v"
+    *' '*)
+      short=$(cygpath -d "$v" 2>/dev/null) || short=''
+      case "$short" in
+        ''|*' '*)
+          echo "warning: '$v' contains spaces and has no space-free DOS short form; the Windows claude launch line may split mid-path" >&2
+          ;;
+        *) v=$short ;;
+      esac
       ;;
-    *) printf '%s' "$short" ;;
   esac
+  case "$v" in
+    *\\*)
+      if mixed=$(cygpath -m "$v" 2>/dev/null) && [ -n "$mixed" ]; then
+        v=$mixed
+      fi
+      ;;
+  esac
+  printf '%s' "$v"
 }
 
 WIN_CMD_LAUNCH=0
 if spawn_host_is_windows && [ "$HARNESS" = claude ] && [ "$LAUNCH_SOURCE" = template ] \
    && { [ "$BACKEND" = tmux ] || [ "$BACKEND" = herdr ]; }; then
   WIN_CMD_LAUNCH=1
-  win_gotmp=$(cygpath -w "$TASK_TMP/gotmp" 2>/dev/null) || win_gotmp="$TASK_TMP/gotmp"
+  win_gotmp=$(cygpath -m "$TASK_TMP/gotmp" 2>/dev/null) || win_gotmp="$TASK_TMP/gotmp"
   win_gotmp=$(spawn_win_cmd_value "$win_gotmp")
   LAUNCH="cmd /c \"set \"GOTMPDIR=$win_gotmp\" & set \"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false\" & "
   if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then

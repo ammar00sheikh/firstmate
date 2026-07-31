@@ -91,7 +91,7 @@ run_spawn() {  # <id> <pinned-uname> [extra-spawn-args...]
 }
 
 test_windows_launch_is_cmd_compatible() {
-  local rec id out status
+  local rec id out status cmd_line gotmp_clause
   id=winlaunch-cmd-z1
   rec=$(make_case win-cmd "$id")
   read_case "$rec"
@@ -103,6 +103,20 @@ test_windows_launch_is_cmd_compatible() {
 
   assert_grep 'cmd /c "set "GOTMPDIR=' "$TMUX_LOG" \
     "the typed launch must be the cmd /c form carrying GOTMPDIR"
+  # The GOTMPDIR clause sits in an UNQUOTED span once bash collapses the
+  # quote pairs, where backslashes are escape characters and get eaten; the
+  # embedded path must be the forward-slash mixed form.
+  cmd_line=$(grep -F 'cmd /c' "$TMUX_LOG" || true)
+  [ -n "$cmd_line" ] || fail "no cmd /c launch line was typed"
+  gotmp_clause=${cmd_line#*GOTMPDIR=}
+  gotmp_clause=${gotmp_clause%%&*}
+  case "$gotmp_clause" in
+    *\\*) fail "the GOTMPDIR clause must not carry backslashes (got: $gotmp_clause)" ;;
+  esac
+  case "$gotmp_clause" in
+    */*) ;;
+    *) fail "the GOTMPDIR clause must carry a forward-slash path (got: $gotmp_clause)" ;;
+  esac
   assert_grep 'set "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false" & ' "$TMUX_LOG" \
     "the cmd launch must carry the ghost-text env prefix as a set clause"
   assert_grep 'claude --dangerously-skip-permissions' "$TMUX_LOG" \

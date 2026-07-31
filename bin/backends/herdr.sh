@@ -1922,6 +1922,49 @@ fm_backend_herdr_native_path_to_posix() {  # <path>
   esac
 }
 
+# fm_backend_herdr_probe_cwd: actively ask the pane's live shell for its cwd
+# with a marker-wrapped print, the same active-probe shape
+# fm_backend_tmux_current_path uses for msys. Last-resort Windows fallback for
+# herdr builds where `pane get` reports BOTH foreground_cwd and cwd as null
+# (verified 2026-07-15, herdr on Windows 10). The treehouse subshell on such a
+# host is nondeterministically cmd.exe OR bash (both observed live), so the
+# probe line must yield the cwd in BOTH: `cd` alone prints it in cmd, `pwd`
+# prints it in bash, and `&` chains in cmd while backgrounding harmlessly in
+# bash. Each shell errors on the other's command, so the parser takes the last
+# path-shaped LINE inside the newest marker block instead of concatenating the
+# block (the error text is ignored). In the pre-treehouse PowerShell shell `&`
+# is a parse error, so no marker block appears and the caller's poll keeps
+# waiting instead of misreporting. Typing into the pane is safe for this
+# function's one caller chain (fm-spawn's pre-launch poll against a bare
+# shell); the returned path may still be native C:\... form - the caller
+# translates it.
+fm_backend_herdr_probe_cwd() {
+  local out line marker_begin="__FM_HERDR_CWD_BEGIN__" marker_end="__FM_HERDR_CWD_END__" in_block=0 blockpath="" last=""
+  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane run "$FM_BACKEND_HERDR_PANE" "echo $marker_begin& cd& pwd& echo $marker_end" >/dev/null 2>&1 || return 0
+  sleep 0.5
+  out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source recent --lines 200 2>/dev/null) || return 0
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    if [ "$line" = "$marker_begin" ]; then
+      in_block=1
+      blockpath=""
+      continue
+    fi
+    if [ "$line" = "$marker_end" ]; then
+      [ -n "$blockpath" ] && last=$blockpath
+      in_block=0
+      continue
+    fi
+    if [ "$in_block" -eq 1 ]; then
+      case "$line" in /*|[A-Za-z]:*) blockpath=$line ;; esac
+    fi
+  done <<EOF
+$out
+EOF
+  [ -n "$last" ] && printf '%s\n' "$last"
+  return 0
+}
+
 fm_backend_herdr_current_path() {  # <target>
   fm_backend_herdr_target_ready "$1" || return 0
   local pane_json path
@@ -1929,6 +1972,7 @@ fm_backend_herdr_current_path() {  # <target>
   path=$(printf '%s' "$pane_json" | jq -r '.result.pane.foreground_cwd // empty' 2>/dev/null)
   if [ -z "$path" ] && fm_backend_herdr_is_windows; then
     path=$(printf '%s' "$pane_json" | jq -r '.result.pane.cwd // empty' 2>/dev/null)
+    [ -n "$path" ] || path=$(fm_backend_herdr_probe_cwd)
   fi
   [ -n "$path" ] || return 0
   fm_backend_herdr_native_path_to_posix "$path"

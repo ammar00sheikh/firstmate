@@ -97,8 +97,46 @@ fm_backend_tmux_create_task() {  # <session> <window-name> <proj-abs> -> prints 
 # fm_backend_tmux_current_path: the live pane's current working directory, or
 # empty on any tmux error. Mirrors fm-spawn.sh's worktree-discovery poll:
 # `tmux display-message -p -t "$T" '#{pane_current_path}'`.
+# Windows fallback (verified 2026-07-15, psmux via chocolatey tmux shim):
+# psmux's #{pane_current_path} stays frozen at the pane ROOT process's launch
+# directory and never follows a nested shell, so the treehouse-worktree poll
+# in fm-spawn.sh times out even though the pane's shell did enter the
+# worktree. On msys/MINGW hosts only, probe the live shell for its real cwd
+# with a marker-wrapped `pwd`, the same active-probe shape
+# fm_backend_zellij_current_path and fm_backend_cmux_current_path use for
+# backends with no pane-cwd primitive at all. The probe types into the pane,
+# which is safe for this function's one caller (fm-spawn's pre-launch poll
+# against a bare shell); a probe that fails to parse falls back to the frozen
+# pane_current_path value, which keeps the poll waiting rather than
+# misreporting.
 fm_backend_tmux_current_path() {  # <target>
-  tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null
+  local p
+  p=$(tmux display-message -p -t "$1" '#{pane_current_path}' 2>/dev/null)
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+      local out line marker_begin="__FM_TMUX_CWD_BEGIN__" marker_end="__FM_TMUX_CWD_END__" in_block=0 chunk="" last=""
+      tmux send-keys -t "$1" "printf '%s\\n' '$marker_begin'; pwd; printf '%s\\n' '$marker_end'" Enter 2>/dev/null || { printf '%s\n' "$p"; return 0; }
+      sleep 0.5
+      out=$(tmux capture-pane -p -t "$1" -S -200 2>/dev/null) || { printf '%s\n' "$p"; return 0; }
+      while IFS= read -r line; do
+        if [ "$line" = "$marker_begin" ]; then
+          in_block=1
+          chunk=""
+          continue
+        fi
+        if [ "$line" = "$marker_end" ]; then
+          case "$chunk" in /*) last=$chunk ;; esac
+          in_block=0
+          continue
+        fi
+        [ "$in_block" -eq 1 ] && chunk="$chunk$line"
+      done <<EOF
+$out
+EOF
+      [ -n "$last" ] && p=$last
+      ;;
+  esac
+  printf '%s\n' "$p"
 }
 
 # fm_backend_tmux_send_text_line: send one line of TEXT then Enter, with no

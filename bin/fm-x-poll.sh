@@ -46,6 +46,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # FM_HIDDEN_NATIVE=1; inert otherwise (bin/fm-hidden-lib.sh).
 # shellcheck source=bin/fm-hidden-lib.sh
 . "$SCRIPT_DIR/fm-hidden-lib.sh"
+# shellcheck source=bin/fm-public-followup-lib.sh
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 
 fmx_load_config

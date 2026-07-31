@@ -17,6 +17,11 @@ set -u
 
 TMP_ROOT=$(fm_test_tmproot fm-hidden-lib-tests)
 
+# tests/lib.sh disables the wrapper suite-wide; this suite is the one place
+# that exercises it, so re-enable. The disable-specific case below overrides
+# per-call.
+export FM_HIDDEN_DISABLE=0
+
 # run_lib_case <script-body>: source the lib in a fresh bash and run the body.
 run_lib_case() {
   bash -c ". \"\$1/bin/fm-hidden-lib.sh\"; $2" _ "$ROOT"

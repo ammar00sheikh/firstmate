@@ -1914,8 +1914,9 @@ fm_backend_herdr_native_path_to_posix() {  # <path>
       if command -v cygpath >/dev/null 2>&1; then
         cygpath -u "$path" 2>/dev/null && return 0
       fi
-      drive=$(printf '%s' "${path%%:*}" | tr 'A-Z' 'a-z')
-      rest=$(printf '%s' "${path#*:}" | tr '\\' '/')
+      drive=$(printf '%s' "${path%%:*}" | tr '[:upper:]' '[:lower:]')
+      rest=${path#*:}
+      rest=${rest//\\//}
       printf '/%s%s\n' "$drive" "$rest"
       ;;
     *) printf '%s\n' "$path" ;;

@@ -131,6 +131,7 @@ validate_positive_bound FM_SNAPSHOT_REGISTRY_TIMEOUT "$FM_SNAPSHOT_REGISTRY_TIME
 # exported FM_HIDDEN_NATIVE=1; inert otherwise (bin/fm-hidden-lib.sh).
 # shellcheck source=bin/fm-hidden-lib.sh
 . "$SCRIPT_DIR/fm-hidden-lib.sh"
+# shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 # shellcheck disable=SC1091

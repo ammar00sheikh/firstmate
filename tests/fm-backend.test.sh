@@ -38,6 +38,12 @@ fm_git_identity fmtest fmtest@example.invalid
 
 TMP_ROOT=$(fm_test_tmproot fm-backend-tests)
 
+# Pin the spawn host answer to POSIX: the launch shape is platform-dependent
+# on Windows (cmd.exe claude launch, tests/fm-spawn-windows-launch.test.sh),
+# and this suite's old-vs-new command-log diffs assert the classic POSIX
+# behavior regardless of the host.
+export FM_SPAWN_UNAME=Linux
+
 # fm_backend_detect's cmux fallback (bundle id + process ancestry,
 # docs/cmux-backend.md "Runtime auto-detection") consults uname, lsappinfo,
 # and ps. FAKE_NONDARWIN_BIN pins uname to Linux so the whole fallback is

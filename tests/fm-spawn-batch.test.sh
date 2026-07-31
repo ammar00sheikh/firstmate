@@ -14,6 +14,11 @@ set -u
 
 SPAWN="$ROOT/bin/fm-spawn.sh"
 TMP_ROOT=$(fm_test_tmproot fm-spawn-batch)
+
+# Pin the spawn host answer to POSIX: the launch shape is platform-dependent
+# on Windows (cmd.exe claude launch, tests/fm-spawn-windows-launch.test.sh),
+# and this suite asserts the classic POSIX behavior regardless of the host.
+export FM_SPAWN_UNAME=Linux
 export FM_BACKEND=tmux
 
 # Clear ambient firstmate overrides so the behavior test owns its environment.

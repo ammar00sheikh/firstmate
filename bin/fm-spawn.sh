@@ -1726,11 +1726,43 @@ if [ "$KIND" = secondmate ]; then
   sq_primary_home=$(shell_quote "$FM_HOME")
   LAUNCH="FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home $LAUNCH"
 fi
+# WINDOWS + claude: the pane shell after `treehouse get` is cmd.exe (observed
+# live; sometimes bash - the treehouse subshell is nondeterministic there), so
+# the POSIX launch line above silently fails ('export' / 'VAR=x cmd' are not
+# cmd syntax) while the spawn still reports success. Replace it with a
+# `cmd /c "set "VAR=..." & ... & claude ..."` line - verified working on the
+# captain's host - which parses correctly typed into cmd.exe, bash, AND
+# PowerShell: bash and PowerShell each collapse the quote pairs and run the
+# whole string through a cmd child, so the env prefixes always land in the
+# shell claude actually starts under. cmd cannot expand the multi-line
+# encoded brief as a positional argument, so claude launches BARE and the
+# brief arrives as a pointer message once the composer is ready (the same
+# two-step delivery the kimi adapter uses). GOTMPDIR rides the same line in
+# native path form (Go on Windows is a native toolchain).
+WIN_CMD_LAUNCH=0
+if spawn_host_is_windows && [ "$HARNESS" = claude ] \
+   && { [ "$BACKEND" = tmux ] || [ "$BACKEND" = herdr ]; }; then
+  WIN_CMD_LAUNCH=1
+  win_gotmp=$(cygpath -w "$TASK_TMP/gotmp" 2>/dev/null) || win_gotmp="$TASK_TMP/gotmp"
+  LAUNCH="cmd /c \"set \"GOTMPDIR=$win_gotmp\" & set \"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false\" & "
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    LAUNCH="${LAUNCH}set \"CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR\" & "
+  fi
+  if [ "$KIND" = secondmate ]; then
+    LAUNCH="${LAUNCH}set \"FM_ROOT_OVERRIDE=\" & set \"FM_STATE_OVERRIDE=\" & set \"FM_DATA_OVERRIDE=\" & set \"FM_PROJECTS_OVERRIDE=\" & set \"FM_CONFIG_OVERRIDE=\" & set \"FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$FM_HOME\" & set \"FM_HOME=$PROJ_ABS\" & "
+  fi
+  LAUNCH="${LAUNCH}claude --dangerously-skip-permissions ${MODELFLAG}${EFFORTFLAG}"
+  LAUNCH="${LAUNCH% }\""
+fi
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
-spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
-sleep 0.3
+# The Windows cmd launch above carries GOTMPDIR itself, and 'export' is not
+# cmd syntax, so the separate line is skipped there.
+if [ "$WIN_CMD_LAUNCH" -eq 0 ]; then
+  spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+  sleep 0.3
+fi
 spawn_send_literal "$T" "$LAUNCH"
 sleep 0.3
 if [ "${HERDR_PROJECTED:-0}" -eq 1 ]; then
@@ -1738,6 +1770,41 @@ if [ "${HERDR_PROJECTED:-0}" -eq 1 ]; then
   spawn_herdr_presentation_order_lock_release
 fi
 spawn_send_key "$T" Enter
+if [ "$WIN_CMD_LAUNCH" -eq 1 ]; then
+  # Brief delivery for the Windows cmd launch: wait for claude's bordered
+  # empty composer (the same capture shape the kimi readiness gate reads),
+  # then submit a brief pointer with verification. A pane that never shows a
+  # ready composer is usually a first-use trust dialog, which firstmate owns
+  # post-spawn (harness-adapters), so that case warns loudly with the exact
+  # pointer to send instead of failing a spawn whose process is healthy.
+  WIN_CLAUDE_POINTER="Read the brief at $BRIEF_REAL and follow it exactly."
+  claude_win_ready=1
+  claude_win_i=0
+  claude_win_max=${FM_CLAUDE_WIN_READY_POLLS:-60}
+  claude_win_interval=${FM_CLAUDE_WIN_POLL_INTERVAL:-1}
+  while :; do
+    if kimi_capture_has_empty_composer "$(kimi_capture)"; then
+      break
+    fi
+    claude_win_i=$((claude_win_i + 1))
+    if [ "$claude_win_i" -ge "$claude_win_max" ]; then
+      claude_win_ready=0
+      break
+    fi
+    sleep "$claude_win_interval"
+  done
+  if [ "$claude_win_ready" -eq 1 ]; then
+    WIN_CLAUDE_VERDICT=$(fm_backend_send_text_submit \
+      "$BACKEND" "$T" "$WIN_CLAUDE_POINTER" "${FM_CLAUDE_WIN_SUBMIT_RETRIES:-3}" \
+      "${FM_CLAUDE_WIN_SUBMIT_SLEEP:-0.5}" "${FM_CLAUDE_WIN_SUBMIT_SETTLE:-0}" "$W") \
+      || WIN_CLAUDE_VERDICT=send-failed
+    if [ "$WIN_CLAUDE_VERDICT" = send-failed ]; then
+      echo "warning: claude launched but the brief pointer could not be submitted; handle any dialog in window $T and send: $WIN_CLAUDE_POINTER" >&2
+    fi
+  else
+    echo "warning: claude did not show a ready composer within the wait; brief pointer NOT delivered - handle any trust dialog in window $T and send: $WIN_CLAUDE_POINTER" >&2
+  fi
+fi
 if [ "$HARNESS" = kimi ]; then
   if ! kimi_wait_for_ready; then
     kimi_spawn_fail "kimi did not show a verified ready signal before brief delivery"

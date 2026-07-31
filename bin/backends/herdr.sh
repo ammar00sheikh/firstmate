@@ -2395,7 +2395,28 @@ fm_backend_herdr_send_text_submit() {  # <target> <text> <retries> <enter-sleep>
       unknown) printf 'unknown'; return 0 ;;
     esac
     i=$((i + 1))
-    [ "$i" -lt "$retries" ] || { printf 'pending'; return 0; }
+    if [ "$i" -ge "$retries" ]; then
+      # Busy-target queue detection (claude, verified live 2026-07-17): a
+      # send to a mid-turn claude lands in its queued-messages state - the
+      # pane renders "Press up to edit queued messages" - and is delivered at
+      # the next turn boundary. The composer scan keeps reading the queued
+      # text as pending, so without this check the exhausted loop would
+      # falsely report a swallowed submit, and a blind re-send would then
+      # double-deliver. The hint row is the proof the text was accepted, so
+      # one capture at exhaustion converts the verdict to submitted.
+      # Deliberately in the submit core, not in the composer classifier: the
+      # away-mode daemon's pre-injection guard must keep reading a queued
+      # composer as NOT empty (mirrors the tmux busy-queue handling in
+      # fm_tmux_submit_enter_core).
+      if [ "$baseline" != idle ] \
+         && fm_backend_herdr_capture "$target" "$FM_BACKEND_HERDR_COMPOSER_LINES" 2>/dev/null \
+            | grep -qF 'Press up to edit queued messages'; then
+        printf 'empty'
+        return 0
+      fi
+      printf 'pending'
+      return 0
+    fi
   done
 }
 

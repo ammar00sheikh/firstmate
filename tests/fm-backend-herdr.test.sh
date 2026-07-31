@@ -2389,9 +2389,38 @@ test_send_text_submit_preexisting_working_does_not_false_confirm_swallowed_enter
   [ "$out" = pending ] || fail "send_text_submit must not accept preexisting working as proof that this Enter landed, got '$out'"
   enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
   [ "$enter_count" -eq 2 ] || fail "preexisting-working swallowed Enter should retry Enter up to the configured count, sent $enter_count Enter(s)"
+  # Two composer reads (one per attempt) plus the single exhaustion-time
+  # queued-messages capture that finds no queue hint here.
   read_count=$(grep -c $'\x1f''pane'$'\x1f''read' "$log")
-  [ "$read_count" -eq 2 ] || fail "preexisting-working confirmation should fall back to composer reads, made $read_count read(s)"
+  [ "$read_count" -eq 3 ] || fail "preexisting-working confirmation should fall back to composer reads plus one exhaustion queue check, made $read_count read(s)"
   pass "fm_backend_herdr_send_text_submit: preexisting working is not accepted as submit proof when the composer still holds the message"
+}
+
+# Busy-target queue detection (claude, verified live 2026-07-17): a send to a
+# mid-turn claude lands in its queued-messages state - the pane renders
+# "Press up to edit queued messages" - and is delivered at the next turn
+# boundary. The composer scan keeps reading the queued text as pending, so
+# the exhausted retry loop used to report a false swallow (and a blind
+# re-send would double-deliver). The exhaustion-time capture that sees the
+# queue hint must convert the verdict to submitted.
+test_send_text_submit_busy_claude_queued_message_confirms() {
+  local dir log resp fb out enter_count
+  dir="$TMP_ROOT/submit-busy-queued"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  # 1: send-text; 2: agent get baseline -> working (mid-turn claude)
+  printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/2.out"
+  printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/3.out"
+  # 4/6: per-attempt composer reads keep showing the queued text as pending
+  printf '  \xe2\x9d\xaf hello captain\n' > "$resp/4.out"
+  printf '  \xe2\x9d\xaf hello captain\n' > "$resp/6.out"
+  # 7: the exhaustion-time queue check sees claude's queued-messages hint
+  printf '  \xe2\x9d\xaf hello captain\n  Press up to edit queued messages\n' > "$resp/7.out"
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "hello captain" 2 0.01 0.01' "$ROOT" )
+  [ "$out" = empty ] || fail "a queued-messages hint at exhaustion must confirm the busy-target send as submitted, got '$out'"
+  enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
+  [ "$enter_count" -eq 2 ] || fail "the queue check must not change the Enter retry budget, sent $enter_count Enter(s)"
+  pass "fm_backend_herdr_send_text_submit: a mid-turn claude's queued-messages hint converts retries-exhausted pending into confirmed submitted"
 }
 
 # Regression for the submit-confirmation side of the 2026-07-07 incident:
@@ -3199,6 +3228,7 @@ test_send_text_submit_detects_swallowed_enter
 test_send_text_submit_popup_autocomplete_requires_second_enter
 test_send_text_submit_confirms_blocked_after_enter
 test_send_text_submit_preexisting_working_does_not_false_confirm_swallowed_enter
+test_send_text_submit_busy_claude_queued_message_confirms
 test_send_text_submit_confirms_despite_codex_idle_tip_composer
 test_composer_state_codex_dynamic_idle_tip_reads_empty_when_faint
 test_composer_state_guard_still_refuses_real_pending_text_after_submit_confirmation_change

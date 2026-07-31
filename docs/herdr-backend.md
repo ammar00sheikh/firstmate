@@ -280,6 +280,7 @@ Tests use thin compatibility wrappers in `tests/herdr-test-safety.sh` and never 
 - Mid-session secondmate liveness is not implemented.
 - OpenCode 1.18.4 can accept Enter while busy without clearing the composer.
   The tmux backend has a busy-queue fallback, but Herdr still reports this case as submit pending and needs a separate adapter fix.
+  Claude's equivalent busy-queue shape is handled: a mid-turn send that lands in the queued-messages state (the pane renders "Press up to edit queued messages") is confirmed as submitted by the submit core instead of exhausting retries as a false swallow.
 - Only tmux and Herdr can host the away-mode supervisor terminal.
 
 ## Regression entry points

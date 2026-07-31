@@ -11,6 +11,10 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 # shellcheck source=bin/fm-backend.sh
+# Hidden native-helper shadows when a background parent (watcher, daemon)
+# exported FM_HIDDEN_NATIVE=1; inert otherwise (bin/fm-hidden-lib.sh).
+# shellcheck source=bin/fm-hidden-lib.sh
+. "$SCRIPT_DIR/fm-hidden-lib.sh"
 . "$SCRIPT_DIR/fm-backend.sh"
 
 "$SCRIPT_DIR/fm-guard.sh" || true

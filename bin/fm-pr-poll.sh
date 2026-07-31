@@ -10,6 +10,14 @@ set -u
 LC_ALL=C
 export LC_ALL
 
+# Hidden native-helper shadows (gh/glab) when the dispatching watcher exported
+# FM_HIDDEN_NATIVE=1 and this runs from the repo's bin/ (the watcher's
+# validated dispatch path). A state-directory poll copy finds no lib next to
+# itself and skips, preserving the standalone byte-static behavior.
+fm_pr_poll_hidden_lib="$(dirname -- "$0")/fm-hidden-lib.sh"
+# shellcheck source=bin/fm-hidden-lib.sh
+[ ! -f "$fm_pr_poll_hidden_lib" ] || . "$fm_pr_poll_hidden_lib"
+
 if [ "$#" -eq 6 ] && [ "$1" = --validated ]; then
   provider=$2
   url=$3

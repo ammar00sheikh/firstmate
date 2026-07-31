@@ -59,6 +59,15 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 mkdir -p "$STATE"
 
+# The watcher runs windowless on Windows, where each native console helper
+# (git, gh, tmux/psmux, herdr, powershell) would otherwise flash a console
+# window at the captain on every poll. Export the gate BEFORE sourcing so this
+# process and every child script (checks, crew-state reads) inherit the hidden
+# shadows; POSIX hosts and interactive call paths are unaffected.
+export FM_HIDDEN_NATIVE=1
+# shellcheck source=bin/fm-hidden-lib.sh
+. "$SCRIPT_DIR/fm-hidden-lib.sh"
+
 # The native event fast-path and only its true dependencies have one narrow
 # production owner. The Herdr event-wait smoke test consumes this same owner
 # without sourcing the entire watcher graph.

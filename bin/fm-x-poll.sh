@@ -42,6 +42,10 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-public-followup-lib.sh
 # Also brings in bin/fm-x-lib.sh, which this script's relay client uses.
+# Hidden native-helper shadows when the dispatching watcher exported
+# FM_HIDDEN_NATIVE=1; inert otherwise (bin/fm-hidden-lib.sh).
+# shellcheck source=bin/fm-hidden-lib.sh
+. "$SCRIPT_DIR/fm-hidden-lib.sh"
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 
 fmx_load_config

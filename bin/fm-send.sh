@@ -49,6 +49,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 # shellcheck source=bin/fm-gate-refuse-lib.sh
+# Hidden native-helper shadows when a background parent (watcher, daemon)
+# exported FM_HIDDEN_NATIVE=1; inert otherwise (bin/fm-hidden-lib.sh).
+# shellcheck source=bin/fm-hidden-lib.sh
+. "$SCRIPT_DIR/fm-hidden-lib.sh"
 . "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never steer
 # a crewmate (see bin/fm-gate-refuse-lib.sh).

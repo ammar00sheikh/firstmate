@@ -34,6 +34,11 @@ CONTINUE_LINE=${FM_GUARD_CONTINUE_LINE:-This is a supervision warning only; the 
 # Cleared when the home leaves the unhealthy state so a later episode re-arms.
 STALE_BANNER_MARKER="$STATE/.guard-watcher-stale-banner"
 
+# Guards run in windowless hook contexts on Windows; hidden native-helper
+# shadows stop each git/tmux/gh call from flashing a console (bin/fm-hidden-lib.sh).
+export FM_HIDDEN_NATIVE=1
+# shellcheck source=bin/fm-hidden-lib.sh
+. "$SCRIPT_DIR/fm-hidden-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-tangle-lib.sh

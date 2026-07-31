@@ -151,6 +151,12 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # + verify-retry submit). Sourced at top level so BOTH the executed daemon and
 # the unit tests (which source this file for its pure functions) get the
 # corrected composer detection. Stale task rechecks use fm-backend.sh below.
+# The away-mode daemon runs windowless on Windows; hidden native-helper
+# shadows stop each tmux/git/gh call from flashing a console (bin/fm-hidden-lib.sh).
+export FM_HIDDEN_NATIVE=1
+# shellcheck source=bin/fm-hidden-lib.sh
+. "$FM_DAEMON_DIR/fm-hidden-lib.sh"
+
 # shellcheck source=bin/fm-tmux-lib.sh
 . "$FM_DAEMON_DIR/fm-tmux-lib.sh"
 

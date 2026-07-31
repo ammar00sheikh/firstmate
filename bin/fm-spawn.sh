@@ -1736,11 +1736,14 @@ fi
 # live; sometimes bash - the treehouse subshell is nondeterministic there), so
 # the POSIX launch line above silently fails ('export' / 'VAR=x cmd' are not
 # cmd syntax) while the spawn still reports success. Replace it with a
-# `cmd /c "set "VAR=..." & ... & claude ..."` line - verified working on the
-# captain's host - which parses correctly typed into cmd.exe, bash, AND
-# PowerShell: bash and PowerShell each collapse the quote pairs and run the
-# whole string through a cmd child, so the env prefixes always land in the
-# shell claude actually starts under. cmd cannot expand the multi-line
+# `cmd /c "set "VAR=..." & ... & claude ..."` line. Verified live on the
+# captain's host: the launch contract fully holds only in cmd.exe panes. In
+# an msys bash pane the bare /c flag is path-converted, so an interactive
+# cmd starts and claude never launches (failure signature: the pane sitting
+# at a cmd prompt; manual workarounds verified in the repro: `cmd //c` or
+# MSYS_NO_PATHCONV=1). In a PowerShell pane claude launches, but GOTMPDIR
+# arrives empty, the suggestion value gains a trailing space, and a `set`
+# env dump lands in the pane. cmd cannot expand the multi-line
 # encoded brief as a positional argument, so claude launches BARE and the
 # brief arrives as a pointer message once the composer is ready (the same
 # two-step delivery the kimi adapter uses). GOTMPDIR rides the same line in

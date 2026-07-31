@@ -76,8 +76,9 @@ EOF
   : > "$TMUX_LOG"
 }
 
-run_spawn() {  # <id> <pinned-uname>
+run_spawn() {  # <id> <pinned-uname> [extra-spawn-args...]
   local id=$1 pinned=$2
+  shift 2
   FM_ROOT_OVERRIDE='' FM_HOME="$HOME_DIR" \
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
@@ -86,7 +87,7 @@ run_spawn() {  # <id> <pinned-uname>
     FM_CLAUDE_WIN_READY_POLLS=3 FM_CLAUDE_WIN_POLL_INTERVAL=0 \
     FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_TMUX_LOG="$TMUX_LOG" \
     PATH="$FAKEBIN_DIR:$PATH" \
-    "$SPAWN" "$id" "$PROJ_DIR" 2>&1
+    "$SPAWN" "$id" "$PROJ_DIR" "$@" 2>&1
 }
 
 test_windows_launch_is_cmd_compatible() {
@@ -139,7 +140,32 @@ test_posix_launch_is_unchanged() {
   pass "POSIX host launch behavior is byte-identical to the classic template"
 }
 
+# A raw launch command is the escape hatch's documented contract: it must
+# reach the pane verbatim even when it names claude on a Windows host, never
+# replaced by the rebuilt canonical cmd launch.
+test_windows_raw_launch_command_wins_verbatim() {
+  local rec id out status raw
+  id=winlaunch-raw-z3
+  rec=$(make_case win-raw "$id")
+  read_case "$rec"
+  raw='MY_FLAG=1 claude --my-custom-experiment'
+
+  out=$(run_spawn "$id" MINGW64_NT-10.0 "$raw")
+  status=$?
+  expect_code 0 "$status" "spawn should succeed for a raw launch command"
+  assert_contains "$out" "spawned $id" "spawn did not report success"
+
+  assert_grep "$raw" "$TMUX_LOG" \
+    "the raw launch command must reach the pane verbatim"
+  assert_no_grep 'cmd /c' "$TMUX_LOG" \
+    "a raw launch command must never be replaced by the rebuilt cmd launch"
+  assert_grep 'export GOTMPDIR=' "$TMUX_LOG" \
+    "a raw launch keeps the classic separate GOTMPDIR export"
+  pass "Windows host passes a raw captain-supplied launch command through verbatim"
+}
+
 test_windows_launch_is_cmd_compatible
 test_posix_launch_is_unchanged
+test_windows_raw_launch_command_wins_verbatim
 
 echo "# all fm-spawn-windows-launch tests passed"

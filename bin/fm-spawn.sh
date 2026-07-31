@@ -493,9 +493,15 @@ launch_template() {
   esac
 }
 
+# LAUNCH_SOURCE records whether LAUNCH came from launch_template or was
+# supplied verbatim by the captain. A raw launch command is the escape hatch's
+# documented contract - it must reach the pane untouched, so the Windows
+# cmd-launch rebuild below only ever replaces a template-derived LAUNCH.
+LAUNCH_SOURCE=template
 case "$ARG3" in
   *' '*)  # raw launch command (unverified-adapter escape hatch)
     LAUNCH=$ARG3
+    LAUNCH_SOURCE=raw
     HARNESS=""
     for word in $LAUNCH; do
       case "$word" in [A-Za-z_]*=*) continue ;; *) HARNESS=$(basename "$word"); break ;; esac
@@ -1739,17 +1745,49 @@ fi
 # brief arrives as a pointer message once the composer is ready (the same
 # two-step delivery the kimi adapter uses). GOTMPDIR rides the same line in
 # native path form (Go on Windows is a native toolchain).
+# Only a template-derived LAUNCH is ever replaced: a raw launch command is
+# the escape hatch's documented contract and reaches the pane verbatim.
+
+# spawn_win_cmd_value: make one value safe to embed in the tri-shell launch.
+# The quote-pair collapse that makes the line parse in bash/PowerShell also
+# means an embedded value sits in an UNQUOTED chunk there, so a space inside
+# it word-splits the reassembled command mid-path. No byte sequence can fix
+# that with quoting: for cmd to see a quote character, bash would have to
+# pair-and-consume it first, so a chunk can never be quoted for both parsers
+# at once. Defense is space elimination instead: a space-free value passes
+# through byte-identical (the verified-host behavior), and a value with
+# spaces is swapped for its space-free DOS 8.3 short form, which names the
+# same filesystem object. When the volume provides no short form (8.3
+# generation can be disabled), warn loudly and embed the original - the
+# documented residual constraint.
+spawn_win_cmd_value() {  # <value>
+  local v=$1 short
+  case "$v" in
+    *' '*) ;;
+    *) printf '%s' "$v"; return 0 ;;
+  esac
+  short=$(cygpath -d "$v" 2>/dev/null)
+  case "$short" in
+    ''|*' '*)
+      echo "warning: '$v' contains spaces and has no space-free DOS short form; the Windows claude launch line may split mid-path" >&2
+      printf '%s' "$v"
+      ;;
+    *) printf '%s' "$short" ;;
+  esac
+}
+
 WIN_CMD_LAUNCH=0
-if spawn_host_is_windows && [ "$HARNESS" = claude ] \
+if spawn_host_is_windows && [ "$HARNESS" = claude ] && [ "$LAUNCH_SOURCE" = template ] \
    && { [ "$BACKEND" = tmux ] || [ "$BACKEND" = herdr ]; }; then
   WIN_CMD_LAUNCH=1
   win_gotmp=$(cygpath -w "$TASK_TMP/gotmp" 2>/dev/null) || win_gotmp="$TASK_TMP/gotmp"
+  win_gotmp=$(spawn_win_cmd_value "$win_gotmp")
   LAUNCH="cmd /c \"set \"GOTMPDIR=$win_gotmp\" & set \"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false\" & "
   if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-    LAUNCH="${LAUNCH}set \"CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR\" & "
+    LAUNCH="${LAUNCH}set \"CLAUDE_CONFIG_DIR=$(spawn_win_cmd_value "$CLAUDE_CONFIG_DIR")\" & "
   fi
   if [ "$KIND" = secondmate ]; then
-    LAUNCH="${LAUNCH}set \"FM_ROOT_OVERRIDE=\" & set \"FM_STATE_OVERRIDE=\" & set \"FM_DATA_OVERRIDE=\" & set \"FM_PROJECTS_OVERRIDE=\" & set \"FM_CONFIG_OVERRIDE=\" & set \"FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$FM_HOME\" & set \"FM_HOME=$PROJ_ABS\" & "
+    LAUNCH="${LAUNCH}set \"FM_ROOT_OVERRIDE=\" & set \"FM_STATE_OVERRIDE=\" & set \"FM_DATA_OVERRIDE=\" & set \"FM_PROJECTS_OVERRIDE=\" & set \"FM_CONFIG_OVERRIDE=\" & set \"FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$(spawn_win_cmd_value "$FM_HOME")\" & set \"FM_HOME=$(spawn_win_cmd_value "$PROJ_ABS")\" & "
   fi
   LAUNCH="${LAUNCH}claude --dangerously-skip-permissions ${MODELFLAG}${EFFORTFLAG}"
   LAUNCH="${LAUNCH% }\""

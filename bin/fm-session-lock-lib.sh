@@ -11,6 +11,88 @@
 # Known harness command names; extend when a new adapter is verified.
 FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$'
 
+# Host and ps-capability probes. msys/Git Bash ps rejects -o entirely AND only
+# lists msys processes, so it can never walk an ancestry that crosses into a
+# native Windows process - which every harness chain there does (Claude Code
+# is a native node.exe). On such a host the ancestry and liveness reads below
+# fall back to a PowerShell Win32_Process walk keyed off the shell's real
+# Windows pid (/proc/$$/winpid). FM_SESSION_LOCK_UNAME pins the host answer
+# for tests.
+fm_session_lock_host_is_windows() {
+  case "${FM_SESSION_LOCK_UNAME:-$(uname -s 2>/dev/null)}" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+fm_session_lock_ps_capable() {
+  ps -o comm= -p $$ >/dev/null 2>&1
+}
+
+# PowerShell 5.1-compatible programs for the Windows fallback. Input pids come
+# in through the environment ([int]-coerced), never by string interpolation.
+# Output is "pid<TAB>name<TAB>commandline" per process, CR-stripped by the
+# callers; embedded tabs/newlines in a command line are flattened to spaces so
+# one process is always one row.
+# shellcheck disable=SC2016  # PowerShell $vars must stay literal for powershell.exe
+FM_SESSION_LOCK_PS_WALK='$ErrorActionPreference="SilentlyContinue"; $p=[int]$env:FM_SESSION_LOCK_WINPID; for($i=0; $i -lt 16 -and $p -gt 0; $i++){ $w=Get-CimInstance Win32_Process -Filter ("ProcessId="+$p); if(-not $w){break}; $c=""+$w.CommandLine; $c=$c -replace "[`r`n`t]"," "; Write-Output ($w.ProcessId.ToString()+"`t"+$w.Name+"`t"+$c); $p=$w.ParentProcessId }'
+# shellcheck disable=SC2016  # PowerShell $vars must stay literal for powershell.exe
+FM_SESSION_LOCK_PS_PROC='$ErrorActionPreference="SilentlyContinue"; $w=Get-CimInstance Win32_Process -Filter ("ProcessId="+[int]$env:FM_SESSION_LOCK_PID); if($w){ $c=""+$w.CommandLine; $c=$c -replace "[`r`n`t]"," "; Write-Output ($w.ProcessId.ToString()+"`t"+$w.Name+"`t"+$c) }'
+
+fm_session_lock_win_ps() {  # <ps-program>; env vars carry the pid input
+  command -v powershell >/dev/null 2>&1 || return 1
+  powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "$1" 2>/dev/null | tr -d '\r'
+}
+
+# fm_harness_ancestry_rows: print up to 16 "pid<TAB>comm<TAB>args" ancestry
+# rows for the current process, innermost first. POSIX hosts walk ps. A
+# Windows host whose ps cannot answer walks in two segments, and the pids
+# printed (and therefore stored in the session lock) are Windows pids -
+# consistent for every reader because the liveness check below uses the same
+# source on the same host:
+#   1. The msys segment through /proc, because the Win32 parent chain is NOT
+#      walkable across msys processes: a Cygwin fork/exec leaves dead
+#      intermediate Windows images as recorded parents (observed live: a
+#      harness-spawned bash whose Win32 parent pid no longer existed), while
+#      /proc always maps each live msys ancestor to its CURRENT winpid.
+#   2. The native segment through Win32_Process from the topmost msys
+#      process, whose Windows parent is the real native chain (the harness's
+#      node.exe/claude.exe tree that msys ps cannot see at all).
+fm_harness_ancestry_rows() {
+  local pid=$$ comm args winpid exe cmd ppid top_win=''
+  if fm_session_lock_ps_capable; then
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+      comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
+      args=$(ps -o args= -p "$pid" 2>/dev/null)
+      printf '%s\t%s\t%s\n' "$pid" "$comm" "$args"
+      pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+      [ -n "$pid" ] && [ "$pid" -gt 1 ] || break
+    done
+    return 0
+  fi
+  fm_session_lock_host_is_windows || return 1
+  local proc_root=${FM_SESSION_LOCK_PROC_ROOT:-/proc}
+  for _ in 1 2 3 4 5 6 7 8; do
+    winpid=$(cat "$proc_root/$pid/winpid" 2>/dev/null)
+    case "$winpid" in ''|*[!0-9]*) break ;; esac
+    exe=$(cat "$proc_root/$pid/exename" 2>/dev/null)
+    cmd=$(tr '\0' ' ' < "$proc_root/$pid/cmdline" 2>/dev/null)
+    printf '%s\t%s\t%s\n' "$winpid" "${exe:-unknown}" "$cmd"
+    top_win=$winpid
+    ppid=$(cat "$proc_root/$pid/ppid" 2>/dev/null)
+    case "$ppid" in ''|*[!0-9]*) break ;; esac
+    [ "$ppid" -gt 1 ] || break
+    pid=$ppid
+  done
+  [ -n "$top_win" ] || return 1
+  # The native walk re-reports the topmost msys process as its first row; the
+  # duplicate is harmless to the matching pass.
+  FM_SESSION_LOCK_WINPID=$top_win
+  export FM_SESSION_LOCK_WINPID
+  fm_session_lock_win_ps "$FM_SESSION_LOCK_PS_WALK"
+  unset FM_SESSION_LOCK_WINPID
+}
+
 # Walk the current process ancestry (up to 16 hops) and print a harness pid.
 # For every harness except Claude, the first match wins (innermost pid), which
 # is where e.g. Pi's shared signed-wrapper ancestry actually holds the session:
@@ -25,13 +107,14 @@ FM_HARNESS_RE='claude|codex|opencode|grok|kimi|^pi$|^pi-signed$'
 # claude-named process further up the real process tree (e.g. the live
 # session that launched a test as its own subprocess). The harness pid lives
 # as long as the session, unlike the transient subshell pid of any one tool
-# call.
+# call. Windows process names carry an .exe suffix the harness regex does not
+# expect (its ^pi$ anchor would never match "pi.exe"), so the basename is
+# stripped of one trailing .exe before matching - a no-op on POSIX comms.
 fm_harness_ancestry_pid() {
-  local pid=$$ comm args best='' bc extending=0 hit=0 is_claude=0
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null) || break
-    args=$(ps -o args= -p "$pid" 2>/dev/null)
+  local pid comm args best='' bc extending=0 hit=0 is_claude=0
+  while IFS=$'\t' read -r pid comm args; do
     bc=$(basename -- "$comm")
+    bc=${bc%.exe}
     hit=0; is_claude=0
     if printf '%s' "$bc" | grep -qE "$FM_HARNESS_RE"; then
       hit=1
@@ -57,16 +140,34 @@ fm_harness_ancestry_pid() {
     elif [ "$extending" -eq 1 ]; then
       break
     fi
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-    [ -n "$pid" ] && [ "$pid" -gt 1 ] || break
-  done
+  done < <(fm_harness_ancestry_rows)
   [ -n "$best" ] && { echo "$best"; return 0; }
   return 1
 }
 
 # True if $1 is a live process that looks like a verified harness.
 fm_harness_pid_alive() {
-  local pid=$1 comm args
+  local pid=$1 comm args row name
+  if ! fm_session_lock_ps_capable && fm_session_lock_host_is_windows; then
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    FM_SESSION_LOCK_PID=$pid
+    export FM_SESSION_LOCK_PID
+    row=$(fm_session_lock_win_ps "$FM_SESSION_LOCK_PS_PROC")
+    unset FM_SESSION_LOCK_PID
+    [ -n "$row" ] || return 1
+    row=${row#*$'\t'}
+    name=${row%%$'\t'*}
+    args=${row#*$'\t'}
+    name=${name%.exe}
+    if printf '%s' "$name" | grep -qE "$FM_HARNESS_RE"; then
+      return 0
+    fi
+    case "$name" in
+      *node*|*python*) printf '%s' "$args" | grep -qE "$FM_HARNESS_RE" ;;
+      *) return 1 ;;
+    esac
+    return $?
+  fi
   kill -0 "$pid" 2>/dev/null || return 1
   comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
   if printf '%s' "$(basename -- "$comm")" | grep -qE "$FM_HARNESS_RE"; then

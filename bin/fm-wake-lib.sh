@@ -59,7 +59,22 @@ fm_pid_identity() {
   # Pin LC_ALL=C so lstart's date format is locale-invariant: the identity is
   # written under one locale but re-read under the machine's ambient locale, which
   # would otherwise mismatch on a non-C locale (e.g. ko_KR) and reject a live watcher.
-  out=$(LC_ALL=C ps -p "$pid" -o lstart= -o command= 2>/dev/null) || return 1
+  out=$(LC_ALL=C ps -p "$pid" -o lstart= -o command= 2>/dev/null) || out=""
+  if [ -z "$out" ]; then
+    # msys/MINGW (Git Bash) fallback, verified 2026-07-15: msys ps rejects -o
+    # entirely ("unknown option -- o", exit 1), so the portable identity read
+    # above can never succeed there and every watcher would be rejected as an
+    # identity mismatch. msys ps -p prints fixed columns
+    # (PID PPID PGID WINPID TTY UID STIME COMMAND); WINPID+STIME+COMMAND is a
+    # stable start-time+image identity equivalent to lstart+command. Both the
+    # write side (fm-watch.sh's pid-identity lock file) and every re-read go
+    # through this same function, so the two formats never mix for one lock.
+    case "$(uname -s 2>/dev/null)" in
+      MINGW*|MSYS*|CYGWIN*)
+        out=$(ps -p "$pid" 2>/dev/null | awk 'NR==2 {print $4, $7, $8}')
+        ;;
+    esac
+  fi
   [ -n "$out" ] || return 1
   printf '%s\n' "$out" | sed 's/^[[:space:]]*//'
 }
@@ -218,7 +233,14 @@ fm_lock_try_create() {
     fm_lock_discard_owner "$ownerdir"
     return 1
   fi
-  if ln -s "$ownerdir" "$lockdir" 2>/dev/null && fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
+  # MSYS=winsymlinks:nativestrict forces a REAL symlink on msys/Git Bash
+  # (verified 2026-07-15): the msys default silently deep-COPIES the target
+  # directory instead, which breaks this whole acquire - readlink fails, the
+  # copy's pid file names the acquirer itself, and the watcher reports itself
+  # as an already-running peer forever. nativestrict fails cleanly (exit
+  # nonzero, no lockdir) when Windows denies symlink creation, which this
+  # branch already handles. On non-Windows the MSYS variable is ignored.
+  if MSYS=winsymlinks:nativestrict ln -s "$ownerdir" "$lockdir" 2>/dev/null && fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
     if fm_lock_claim "$lockdir" "$ownerdir" "$allowed_steal_owner"; then
       FM_LOCK_OWNER_DIR=$ownerdir
       return 0

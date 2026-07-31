@@ -34,6 +34,21 @@ FM_TEST_LIB_SOURCED=1
 # strips this to verify real refusal.
 export FM_GATE_REFUSE_BYPASS=1
 
+# Disable the Windows no-flash native-helper wrapper (bin/fm-hidden-lib.sh)
+# for the whole suite: tests run against PATH fakes, so there is no console
+# to hide, and routing every fake tmux/git call through the wscript hidden
+# path on a real msys host multiplies each call's latency enough to break
+# timing-sensitive watcher and submit assertions. tests/fm-hidden-lib.test.sh
+# re-enables it locally - it is the one suite that exercises the wrapper.
+export FM_HIDDEN_DISABLE=1
+
+# Pin the tmux backend's current-path read (bin/backends/tmux.sh) to the POSIX
+# branch for the whole suite: on a real msys host its msys gate TYPES a
+# marker-wrapped pwd probe into the pane and sleeps 0.5s per call, which would
+# pollute fake-pane command logs and break timing-sensitive assertions. A suite
+# that exercises the real probe overrides this locally.
+export FM_BACKEND_TMUX_UNAME=Linux
+
 # Resolve the repo root from this library's own location. Consumed by sourcing
 # test files, not by this library, so it reads as "unused" here.
 # shellcheck disable=SC2034
@@ -151,17 +166,20 @@ fm_write_meta() {
   done
 }
 
-# fm_write_secondmate_meta <file> <home> [window] [projects]: write the standard
-# kind=secondmate meta block used across the secondmate suites. window defaults
-# to firstmate:fm-<basename-of-home-dir's parent id>? No - window is explicit;
-# defaults to firstmate:fm-domain and projects to alpha to match the common case.
+# fm_write_secondmate_meta <file> <home> [window] [projects] [harness]: write the
+# standard kind=secondmate meta block used across the secondmate suites. Window
+# defaults to firstmate:fm-<id>, projects defaults to alpha, and harness defaults
+# to echo to match the common case.
 fm_write_secondmate_meta() {
-  local file=$1 home=$2 window=${3:-firstmate:fm-domain} projects=${4:-alpha}
+  local file=$1 home=$2 id window projects=${4:-alpha} harness=${5:-echo}
+  id=$(basename "$file" .meta)
+  window=${3:-firstmate:fm-$id}
   fm_write_meta "$file" \
     "window=$window" \
+    "endpoint_task_id=$id" \
     "worktree=$home" \
     "project=$home" \
-    "harness=echo" \
+    "harness=$harness" \
     "kind=secondmate" \
     "mode=secondmate" \
     "yolo=off" \

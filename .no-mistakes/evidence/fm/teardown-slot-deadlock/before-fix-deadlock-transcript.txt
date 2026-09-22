@@ -1,0 +1,41 @@
+=== fixture ===
+teardown under test : /Users/cto/.no-mistakes/worktrees/1a923c294e63/01M352W181S0NQ0EDAAGC8VCTR/bin/fm-teardown-base-f5735dc.sh
+contested slot      : /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.CtvUpj/.treehouse/waselni-backend-89119c/2/waselni-backend
+slot claim          : task=ts-parity-s1
+records naming it   : cache-tags-guard (stale), ts-parity-s1 (live owner)
+
+=== $ fm-teardown.sh cache-tags-guard --force ===
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  2 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+REFUSED: task cache-tags-guard's recorded worktree /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.CtvUpj/.treehouse/waselni-backend-89119c/2/waselni-backend is also task ts-parity-s1's recorded worktree.
+Returning that pool slot would kill ts-parity-s1's processes and reset its copy, so nothing was changed - not even with --force.
+Reconcile whichever record is wrong (bin/fm-crew-state.sh cache-tags-guard; bin/fm-crew-state.sh ts-parity-s1), then re-run teardown.
+[exit 1]
+
+=== state after tearing down the stale record ===
+  state/cache-tags-guard.meta (stale record)     PRESENT
+  state/ts-parity-s1.meta (live owner record)    PRESENT
+  pool/2/.fm-slot-owner (slot claim)             PRESENT
+  pool/2/waselni-backend/.git (slot checkout)    PRESENT
+  ts-parity-s1 worker in the slot                ALIVE (pid 85579)
+  slot returned to the treehouse pool            no
+
+=== $ fm-teardown.sh ts-parity-s1   (the real owner, after its worker finished) ===
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+REFUSED: task ts-parity-s1's recorded worktree /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.CtvUpj/.treehouse/waselni-backend-89119c/2/waselni-backend is also task cache-tags-guard's recorded worktree.
+Returning that pool slot would kill cache-tags-guard's processes and reset its copy, so nothing was changed - not even with --force.
+Reconcile whichever record is wrong (bin/fm-crew-state.sh ts-parity-s1; bin/fm-crew-state.sh cache-tags-guard), then re-run teardown.
+[exit 1]
+
+=== state after tearing down the owner record ===
+  state/cache-tags-guard.meta (stale record)     PRESENT
+  state/ts-parity-s1.meta (live owner record)    PRESENT
+  pool/2/.fm-slot-owner (slot claim)             PRESENT
+  pool/2/waselni-backend/.git (slot checkout)    PRESENT
+  ts-parity-s1 worker in the slot                KILLED
+  slot returned to the treehouse pool            no

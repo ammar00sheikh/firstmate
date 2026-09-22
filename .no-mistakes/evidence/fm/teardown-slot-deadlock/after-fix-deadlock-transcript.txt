@@ -1,0 +1,40 @@
+=== fixture ===
+teardown under test : /Users/cto/.no-mistakes/worktrees/1a923c294e63/01M352W181S0NQ0EDAAGC8VCTR/bin/fm-teardown.sh
+contested slot      : /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/.treehouse/waselni-backend-89119c/2/waselni-backend
+slot claim          : task=ts-parity-s1
+records naming it   : cache-tags-guard (stale), ts-parity-s1 (live owner)
+
+=== $ fm-teardown.sh cache-tags-guard --force ===
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  2 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+warning: task cache-tags-guard's recorded worktree /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/.treehouse/waselni-backend-89119c/2/waselni-backend was reassigned to task ts-parity-s1 (home /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/home), which claimed that pool slot after this record was written; that slot is no longer cache-tags-guard's, so its processes, copy, and claim are left untouched and only cache-tags-guard's own cleanup runs.
+teardown cache-tags-guard complete (window firstmate:fm-cache-tags-guard; pool slot /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/.treehouse/waselni-backend-89119c/2/waselni-backend left to task ts-parity-s1 (home /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/home), which it was reassigned to)
+Backlog: cache-tags-guard just finished (this home keeps no markdown backlog at /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/home/data/backlog.md). Update /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/home/data/backlog.md - move cache-tags-guard to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+[exit 0]
+
+=== state after tearing down the stale record ===
+  state/cache-tags-guard.meta (stale record)     GONE
+  state/ts-parity-s1.meta (live owner record)    PRESENT
+  pool/2/.fm-slot-owner (slot claim)             PRESENT
+  pool/2/waselni-backend/.git (slot checkout)    PRESENT
+  ts-parity-s1 worker in the slot                ALIVE (pid 86618)
+  slot returned to the treehouse pool            no
+
+=== $ fm-teardown.sh ts-parity-s1   (the real owner, after its worker finished) ===
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+teardown ts-parity-s1 complete (window firstmate:fm-ts-parity-s1, worktree /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/.treehouse/waselni-backend-89119c/2/waselni-backend)
+Backlog: ts-parity-s1 just finished (this home keeps no markdown backlog at /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/home/data/backlog.md). Update /private/var/folders/_g/wst45ffd0673zd35bd2mf5jr0000gn/T/fm-slot-deadlock-repro.sDf41l/home/data/backlog.md - move ts-parity-s1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+[exit 0]
+
+=== state after tearing down the owner record ===
+  state/cache-tags-guard.meta (stale record)     GONE
+  state/ts-parity-s1.meta (live owner record)    GONE
+  pool/2/.fm-slot-owner (slot claim)             GONE
+  pool/2/waselni-backend/.git (slot checkout)    PRESENT
+  ts-parity-s1 worker in the slot                KILLED
+  slot returned to the treehouse pool            YES

@@ -2081,6 +2081,25 @@ test_composer_state_claude_unbordered_prompt_is_empty() {
   pass "fm_backend_herdr_composer_state: a real-claude unbordered '❯' prompt row (no border box in view) reads empty"
 }
 
+# Live capture (2026-12-14, real claude in a herdr pane on Windows): the idle
+# composer row is `❯` + U+00A0 NO-BREAK SPACE, and `pane read --format ansi`
+# ends every row in CRLF. Under C/POSIX - Git Bash's locale when LANG/LC_* are
+# unset - the adapter's `[[:space:]]` trim removed only the NBSP's last byte,
+# leaving `❯\302`, so the idle crewmate read pending and no brief or steer
+# could be submitted. Every locale must read it empty.
+test_composer_state_claude_nbsp_crlf_prompt_is_empty_under_any_locale() {
+  local dir log resp fb out loc
+  for loc in C POSIX C.UTF-8; do
+    dir="$TMP_ROOT/composer-claude-nbsp-$loc"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    printf '\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\033[0m\r\n\xe2\x9d\xaf\xc2\xa0\r\n\033[0m\033[38;2;136;136;136m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\033[0m\r\n  Opus 5.5 | Context: 0%% used\033[0m\r\n' > "$resp/1.out"
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" LC_ALL=$loc \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state default:w1:p2' "$ROOT" )
+    [ "$out" = empty ] || fail "LC_ALL=$loc: claude's idle '❯<NBSP>' CRLF composer row should read empty, got '$out'"
+  done
+  pass "fm_backend_herdr_composer_state: claude's '❯<NBSP>' composer row reads empty under C, POSIX, and UTF-8"
+}
+
 test_composer_state_claude_unbordered_prompt_is_pending() {
   local dir log resp fb out
   dir="$TMP_ROOT/composer-claude-bare-pending"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
@@ -3242,6 +3261,7 @@ test_composer_state_pi_incomplete_separator_below_stale_generic_is_unknown
 test_composer_state_pi_separator_requires_safe_native_identity
 test_composer_state_claude_unbordered_prompt_is_empty
 test_composer_state_claude_unbordered_prompt_is_pending
+test_composer_state_claude_nbsp_crlf_prompt_is_empty_under_any_locale
 test_composer_state_bare_prompt_below_stale_bordered_banner_wins
 test_composer_state_claude_dim_prompt_suggestion_ghost_is_empty
 test_composer_state_claude_dim_ghost_row_with_real_text_is_pending

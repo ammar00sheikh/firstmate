@@ -287,8 +287,7 @@ fm_backend_orca_composer_state() {  # <terminal-id> -> empty|pending|unknown
   stripped=${stripped//│/}
   stripped=${stripped//┃/}
   stripped=${stripped//|/}
-  stripped="${stripped#"${stripped%%[![:space:]]*}"}"
-  stripped="${stripped%"${stripped##*[![:space:]]}"}"
+  fm_composer_normalize_trim_var stripped
   # A row was found only by the bordered shape above, so content came from a
   # genuine composer box - delegate to the shared owner with bordered=1. A bare
   # dead-shell prompt has no bordered row and already returned 'unknown' above.

@@ -143,6 +143,24 @@ test_glyph_strip_is_locale_independent() {
   pass "fm_composer_classify_content: agent-glyph stripping reads the same under C, POSIX, and UTF-8 locales"
 }
 
+# Real claude 2.x draws its EMPTY composer as the glyph followed by U+00A0
+# NO-BREAK SPACE (captured live from a herdr pane on Windows). Under C/POSIX
+# `[[:space:]]` does not match those two bytes, so the idle pane used to read
+# pending; a NBSP between words must still keep the text pending.
+test_nbsp_after_glyph_is_locale_independent() {
+  local loc out nbsp
+  nbsp=$(printf '\302\240')
+  for loc in C POSIX C.UTF-8; do
+    out=$(LC_ALL=$loc bash -c '. "$1"; fm_composer_classify_content 0 "❯$2"' _ "$ROOT/bin/fm-composer-lib.sh" "$nbsp")
+    [ "$out" = empty ] || fail "LC_ALL=$loc: bare '❯<NBSP>' (claude's empty composer) should read empty, got '$out'"
+    out=$(LC_ALL=$loc bash -c '. "$1"; fm_composer_classify_content 1 "❯$2"' _ "$ROOT/bin/fm-composer-lib.sh" "$nbsp")
+    [ "$out" = empty ] || fail "LC_ALL=$loc: bordered '❯<NBSP>' should read empty, got '$out'"
+    out=$(LC_ALL=$loc bash -c '. "$1"; fm_composer_classify_content 0 "❯$2fix$2it"' _ "$ROOT/bin/fm-composer-lib.sh" "$nbsp")
+    [ "$out" = pending ] || fail "LC_ALL=$loc: '❯<NBSP>fix<NBSP>it' should read pending, got '$out'"
+  done
+  pass "fm_composer_classify_content: claude's '❯<NBSP>' empty composer reads empty under every locale"
+}
+
 test_bare_shell_glyphs_are_unknown
 test_stripped_unbordered_content_uses_plain_content
 test_bare_shell_prompt_with_command_is_not_empty
@@ -153,3 +171,4 @@ test_idle_placeholder_is_empty
 test_idle_placeholder_case_mode_is_explicit
 test_real_text_is_pending
 test_glyph_strip_is_locale_independent
+test_nbsp_after_glyph_is_locale_independent

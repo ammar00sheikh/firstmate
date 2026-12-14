@@ -1719,6 +1719,39 @@ test_list_live_scoped_to_this_homes_workspace_only() {
   pass "fm_backend_herdr_list_live: scoped to this home's own workspace, never a sibling home's"
 }
 
+# --- native Windows jq: CRLF output (bin/fm-jq-lib.sh) -------------------------
+
+# make_crlf_jq <fakebin>: a jq that behaves like Chocolatey's native jq.exe,
+# ending every output line in CRLF, while keeping the real jq's exit status.
+make_crlf_jq() {  # <fakebin>
+  local real_jq
+  real_jq=$(command -v jq) || fail "jq is required"
+  cat > "$1/jq" <<SH
+#!/usr/bin/env bash
+"$real_jq" "\$@" | tr -d '\r' | awk '{ printf "%s\r\n", \$0 }'
+exit "\${PIPESTATUS[0]}"
+SH
+  chmod +x "$1/jq"
+}
+
+test_list_live_parses_native_windows_jq_crlf() {
+  local dir log resp fb out
+  dir="$TMP_ROOT/list-live-crlf"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  printf '{"result":{"workspaces":[{"workspace_id":"w1","label":"firstmate"}]}}\n' > "$resp/1.out"
+  printf '{"result":{"tabs":[{"tab_id":"w1:t1","label":"fm-alpha"},{"tab_id":"w1:t2","label":"fm-bravo"}]}}\n' > "$resp/2.out"
+  printf '{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1"},{"pane_id":"w1:p2","tab_id":"w1:t2"}]}}\n' > "$resp/3.out"
+  printf '{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1"},{"pane_id":"w1:p2","tab_id":"w1:t2"}]}}\n' > "$resp/4.out"
+  fb=$(make_herdr_fakebin "$dir")
+  make_crlf_jq "$fb"
+  out=$( PATH="$fb:$PATH" FM_JQ_UNAME=MINGW64_NT-10.0-26100 FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_list_live fmtest' "$ROOT" )
+  [ "$out" = $'fmtest:w1:p1\tfm-alpha\nfmtest:w1:p2\tfm-bravo' ] \
+    || fail "list_live under a CRLF-emitting Windows jq should parse clean rows, got $(printf '%q' "$out")"
+  out=$( FM_JQ_UNAME=Linux bash -c '. "$0/bin/fm-jq-lib.sh"; declare -F jq >/dev/null && echo shimmed || echo plain' "$ROOT" )
+  [ "$out" = plain ] || fail "the jq CRLF shim must not be installed off Windows, got '$out'"
+  pass "herdr adapter parses multi-line output from a CRLF-emitting native Windows jq (shim is Windows-only)"
+}
+
 # --- target parsing, key normalization ---------------------------------------
 
 test_parse_target() {
@@ -3185,6 +3218,7 @@ test_projection_reclaim_replaces_only_exact_husk_and_advances_binding
 test_projection_recovery_is_read_only_and_refuses_live_duplicate_risk
 test_workspace_find_matches_only_this_homes_own_label
 test_list_live_scoped_to_this_homes_workspace_only
+test_list_live_parses_native_windows_jq_crlf
 test_parse_target
 test_normalize_key
 test_capture_calls_pane_read

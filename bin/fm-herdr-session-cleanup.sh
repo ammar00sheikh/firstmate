@@ -24,6 +24,9 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Native Windows jq writes CRLF; strip line-end CRs on Windows hosts only (bin/fm-jq-lib.sh).
+# shellcheck source=bin/fm-jq-lib.sh
+[ ! -f "$SCRIPT_DIR/fm-jq-lib.sh" ] || . "$SCRIPT_DIR/fm-jq-lib.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"

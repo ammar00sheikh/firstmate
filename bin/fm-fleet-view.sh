@@ -7,6 +7,9 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Native Windows jq writes CRLF; strip line-end CRs on Windows hosts only (bin/fm-jq-lib.sh).
+# shellcheck source=bin/fm-jq-lib.sh
+[ ! -f "$SCRIPT_DIR/fm-jq-lib.sh" ] || . "$SCRIPT_DIR/fm-jq-lib.sh"
 
 usage() {
   cat <<'EOF'

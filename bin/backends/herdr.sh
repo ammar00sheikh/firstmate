@@ -76,6 +76,12 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 # shellcheck source=bin/fm-transition-lib.sh
 . "$FM_BACKEND_HERDR_ROOT/bin/fm-transition-lib.sh"
 
+# Every herdr reply is parsed with jq, much of it multi-line or @tsv. A native
+# Windows jq writes CRLF; bin/fm-jq-lib.sh strips those line-end CRs on Windows
+# hosts only, so this adapter no longer depends on a PATH wrapper there.
+# shellcheck source=bin/fm-jq-lib.sh
+. "$FM_BACKEND_HERDR_ROOT/bin/fm-jq-lib.sh"
+
 FM_BACKEND_HERDR_MIN_PROTOCOL=14
 # events.subscribe (the native pane.agent_status_changed push stream) and its
 # subscription_event schema first shipped at protocol 16 (verified: herdr

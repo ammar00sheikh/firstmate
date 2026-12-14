@@ -1737,11 +1737,20 @@ fi
 # the POSIX launch line above silently fails ('export' / 'VAR=x cmd' are not
 # cmd syntax) while the spawn still reports success. Replace it with a
 # `cmd /c "set "VAR=..." & ... & claude ..."` line. Verified live on the
-# captain's host: the launch contract fully holds only in cmd.exe panes. In
-# an msys bash pane the bare /c flag is path-converted, so an interactive
+# captain's host: the launch contract fully holds in cmd.exe panes. In an
+# msys bash pane the bare /c flag is path-converted to C:/, so an interactive
 # cmd starts and claude never launches (failure signature: the pane sitting
-# at a cmd prompt; manual workarounds verified in the repro: `cmd //c` or
-# MSYS_NO_PATHCONV=1). In a PowerShell pane claude launches, but GOTMPDIR
+# at a cmd prompt - reproduced again 2026-12-14 on a herdr pane whose
+# treehouse subshell was Git Bash). `cmd //c` is no tri-shell answer: cmd.exe
+# itself does not accept //c. So an `export MSYS_NO_PATHCONV=1` line goes
+# first: bash obeys it and passes /c through untouched, while cmd.exe and
+# PowerShell merely print a harmless "not recognized" error. The cmd chain
+# then clears MSYS_NO_PATHCONV again before claude starts, so the crewmate's
+# own Git Bash tool keeps normal path conversion. Each `set "VAR=value"` is
+# closed by an adjacent `&` with no space before it: bash and PowerShell
+# collapse the quote pairs, and cmd's `set VAR=value &` would then keep the
+# space as part of the value (a "false " suggestion flag, a " " override
+# that is set rather than cleared). In a PowerShell pane claude launches, but GOTMPDIR
 # arrives empty, the suggestion value gains a trailing space, and a `set`
 # env dump lands in the pane. cmd cannot expand the multi-line
 # encoded brief as a positional argument, so claude launches BARE and the
@@ -1800,12 +1809,12 @@ if spawn_host_is_windows && [ "$HARNESS" = claude ] && [ "$LAUNCH_SOURCE" = temp
   WIN_CMD_LAUNCH=1
   win_gotmp=$(cygpath -m "$TASK_TMP/gotmp" 2>/dev/null) || win_gotmp="$TASK_TMP/gotmp"
   win_gotmp=$(spawn_win_cmd_value "$win_gotmp")
-  LAUNCH="cmd /c \"set \"GOTMPDIR=$win_gotmp\" & set \"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false\" & "
+  LAUNCH="cmd /c \"set \"MSYS_NO_PATHCONV=\"& set \"GOTMPDIR=$win_gotmp\"& set \"CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false\"& "
   if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-    LAUNCH="${LAUNCH}set \"CLAUDE_CONFIG_DIR=$(spawn_win_cmd_value "$CLAUDE_CONFIG_DIR")\" & "
+    LAUNCH="${LAUNCH}set \"CLAUDE_CONFIG_DIR=$(spawn_win_cmd_value "$CLAUDE_CONFIG_DIR")\"& "
   fi
   if [ "$KIND" = secondmate ]; then
-    LAUNCH="${LAUNCH}set \"FM_ROOT_OVERRIDE=\" & set \"FM_STATE_OVERRIDE=\" & set \"FM_DATA_OVERRIDE=\" & set \"FM_PROJECTS_OVERRIDE=\" & set \"FM_CONFIG_OVERRIDE=\" & set \"FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$(spawn_win_cmd_value "$FM_HOME")\" & set \"FM_HOME=$(spawn_win_cmd_value "$PROJ_ABS")\" & "
+    LAUNCH="${LAUNCH}set \"FM_ROOT_OVERRIDE=\"& set \"FM_STATE_OVERRIDE=\"& set \"FM_DATA_OVERRIDE=\"& set \"FM_PROJECTS_OVERRIDE=\"& set \"FM_CONFIG_OVERRIDE=\"& set \"FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$(spawn_win_cmd_value "$FM_HOME")\"& set \"FM_HOME=$(spawn_win_cmd_value "$PROJ_ABS")\"& "
   fi
   LAUNCH="${LAUNCH}claude --dangerously-skip-permissions ${MODELFLAG//\'/}${EFFORTFLAG//\'/}"
   LAUNCH="${LAUNCH% }\""
@@ -1813,10 +1822,15 @@ fi
 # Export GOTMPDIR into the crewmate's pane shell so the agent and every child
 # process (go build, go test, ...) inherit it. Sent before the launch command so
 # the env is set when the agent starts; the brief sleep lets the export land.
-# The Windows cmd launch above carries GOTMPDIR itself, and 'export' is not
-# cmd syntax, so the separate line is skipped there.
+# The Windows cmd launch above carries GOTMPDIR itself, so the separate line
+# is skipped there; that launch is preceded instead by the path-conversion
+# opt-out its own comment explains (a bash-only effect, a harmless error in
+# cmd.exe and PowerShell panes).
 if [ "$WIN_CMD_LAUNCH" -eq 0 ]; then
   spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
+  sleep 0.3
+else
+  spawn_send_text_line "$T" "export MSYS_NO_PATHCONV=1"
   sleep 0.3
 fi
 spawn_send_literal "$T" "$LAUNCH"

@@ -447,6 +447,23 @@ test_watch_restart_rejects_reused_pid() {
   pass "watch restart refuses to signal a reused pid"
 }
 
+# start_term_resistant_peer: background a live process that ignores SIGTERM and
+# set PEER_PID to it. Elsewhere that is node with a no-op SIGTERM handler. On a
+# Windows host node is a native process that cannot receive POSIX signals, so
+# Git Bash's `kill -TERM` terminates it outright; an MSYS bash with TERM ignored
+# is the faithful TERM-resistant peer there.
+start_term_resistant_peer() {
+  case "${OSTYPE:-}" in
+    msys*|cygwin*)
+      bash -c 'trap "" TERM; while :; do sleep 1; done' &
+      ;;
+    *)
+      node -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 300000)' &
+      ;;
+  esac
+  PEER_PID=$!
+}
+
 test_watch_restart_attaches_to_healthy_peer() {
   local dir state fakebin out peer identity armpid status i
   dir=$(make_case restart-healthy-peer)
@@ -454,8 +471,8 @@ test_watch_restart_attaches_to_healthy_peer() {
   fakebin="$dir/fakebin"
   out="$dir/restart.out"
   mark_pr_check_migration_complete "$state"
-  node -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 300000)' &
-  peer=$!
+  start_term_resistant_peer
+  peer=$PEER_PID
   identity=$(FM_STATE_OVERRIDE="$state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$LIB" "$peer") || fail "could not identify peer pid"
   mkdir "$state/.watch.lock"
   printf '%s\n' "$peer" > "$state/.watch.lock/pid"

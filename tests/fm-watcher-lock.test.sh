@@ -340,6 +340,12 @@ test_lock_empty_pid_uses_minimum_grace() {
 
 test_lock_late_claim_loses_after_recreate() {
   local dir state lockdir out
+  # The fixture is a hand-made symlink lock, which a Windows host without
+  # symlink rights cannot build; the directory-format variant runs below.
+  if ! fm_test_host_can_symlink; then
+    pass "late link claimant test skipped: host cannot create symlinks (directory-format variant runs below)"
+    return 0
+  fi
   dir=$(make_case lock-late-claim)
   state="$dir/state"
   lockdir="$state/.contend.lock"
@@ -372,6 +378,10 @@ test_lock_late_claim_loses_after_recreate() {
 
 test_lock_paused_mid_acquire_claim_fails_during_steal() {
   local dir state lockdir out pid
+  if ! fm_test_host_can_symlink; then
+    pass "paused link claimant test skipped: host cannot create symlinks (directory-format variant runs below)"
+    return 0
+  fi
   dir=$(make_case lock-paused-claim-steal)
   state="$dir/state"
   lockdir="$state/.contend.lock"
@@ -1011,6 +1021,224 @@ test_msys_pid_identity_uses_proc() {
   pass "MSYS process identity uses compatible /proc fields"
 }
 
+# --- directory-format locks (Windows without symlink rights) -----------------
+#
+# make_symlink_denied_bin <dir>: a PATH shim whose `ln -s` fails exactly as a
+# Windows host without Developer Mode refuses a native symlink, and whose other
+# invocations run the real ln. Paired with a pinned Windows uname
+# (FM_LOCK_UNAME) it puts the lock library on its directory-format path on any
+# host, so Linux and macOS CI exercise the same code a real Windows host runs.
+make_symlink_denied_bin() {  # <dir>
+  local bin="$1/deny-symlink-bin" real_ln
+  real_ln=$(command -v ln) || fail "no ln on PATH"
+  mkdir -p "$bin"
+  cat > "$bin/ln" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = -s ]; then
+  echo "ln: failed to create symbolic link: Operation not permitted" >&2
+  exit 1
+fi
+exec "$real_ln" "\$@"
+SH
+  chmod +x "$bin/ln"
+  printf '%s\n' "$bin"
+}
+
+FM_TEST_WINDOWS_UNAME=MINGW64_NT-10.0-26100
+
+# The regression for the Windows session-lock segfault: with symlinks denied,
+# every create failed and fm_lock_try_acquire recursed on "<lock>.steal",
+# "<lock>.steal.steal", ... until bash overflowed its stack (SIGSEGV, leaving
+# bash.exe.stackdump), so fm-session-start.sh could never verify the lock.
+# FUNCNEST turns that unbounded recursion into a fast failure here instead of a
+# crash; the fixed library never nests anywhere near it.
+test_lock_symlink_denied_uses_directory_lock() {
+  local dir state lockdir deny out holder holder_file i leftover
+  dir=$(make_case lock-symlink-denied)
+  state="$dir/state"
+  lockdir="$state/.lock.acquire"
+  holder_file="$dir/holder"
+  deny=$(make_symlink_denied_bin "$dir")
+
+  PATH="$deny:$PATH" FM_LOCK_UNAME=$FM_TEST_WINDOWS_UNAME FM_STATE_OVERRIDE="$state" bash -c '
+    FUNCNEST=40
+    . "$1"
+    fm_lock_try_acquire "$2" || exit 7
+    [ "$FM_LOCK_OWNER_DIR" = "$2" ] || exit 8
+    printf "%s\n" "${BASHPID:-$$}" > "$3"
+    sleep 3
+    fm_lock_release "$2"
+  ' _ "$LIB" "$lockdir" "$holder_file" > "$dir/holder.out" 2>&1 &
+  holder=$!
+  i=0
+  while [ "$i" -lt 100 ] && [ ! -s "$holder_file" ]; do
+    is_live_non_zombie "$holder" || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -s "$holder_file" ] || fail "directory-format acquire failed with symlinks denied: $(cat "$dir/holder.out")"
+  [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || fail "symlink-denied lock is not a real directory"
+  [ "$(cat "$lockdir/pid" 2>/dev/null)" = "$(cat "$holder_file")" ] \
+    || fail "directory lock does not record its holder pid"
+
+  out=$(PATH="$deny:$PATH" FM_LOCK_UNAME=$FM_TEST_WINDOWS_UNAME FM_STATE_OVERRIDE="$state" bash -c '
+    FUNCNEST=40
+    . "$1"
+    if fm_lock_try_acquire "$2"; then rc=0; else rc=1; fi
+    printf "rc=%s held=%s\n" "$rc" "${FM_LOCK_HELD_PID:-}"
+  ' _ "$LIB" "$lockdir" 2>&1)
+  case "$out" in
+    "rc=1 held=$(cat "$holder_file")") ;;
+    *) fail "second acquirer was not refused by the live directory lock: $out" ;;
+  esac
+
+  wait "$holder" || fail "directory lock holder failed: $(cat "$dir/holder.out")"
+  [ ! -e "$lockdir" ] && [ ! -L "$lockdir" ] || fail "release left the directory lock behind"
+  for leftover in "$lockdir".*; do
+    [ -e "$leftover" ] || [ -L "$leftover" ] || continue
+    fail "directory-format lock left a stray path: $leftover"
+  done
+  pass "symlink-denied Windows host acquires, refuses, and releases a directory lock without recursing"
+}
+
+# Off Windows a denied symlink is not a host capability gap, so the library keeps
+# the link format and simply reports the lock unavailable - but it must do so
+# without recursing into nested steal mutexes.
+test_lock_symlink_denied_off_windows_fails_without_recursion() {
+  local dir state lockdir deny out leftover
+  dir=$(make_case lock-symlink-denied-posix)
+  state="$dir/state"
+  lockdir="$state/.contend.lock"
+  deny=$(make_symlink_denied_bin "$dir")
+  out=$(PATH="$deny:$PATH" FM_LOCK_UNAME=Linux FM_STATE_OVERRIDE="$state" bash -c '
+    FUNCNEST=40
+    . "$1"
+    if fm_lock_try_acquire "$2"; then rc=0; else rc=1; fi
+    printf "rc=%s\n" "$rc"
+  ' _ "$LIB" "$lockdir" 2>&1)
+  [ "$out" = "rc=1" ] || fail "denied link create off Windows did not fail cleanly: $out"
+  for leftover in "$lockdir" "$lockdir".*; do
+    [ -e "$leftover" ] || [ -L "$leftover" ] || continue
+    fail "denied link create off Windows left a stray path: $leftover"
+  done
+  pass "denied link create off Windows fails once without nested steal recursion"
+}
+
+# A claimant paused between its mkdir and its pid write cannot claim the
+# directory a stealer recreated in the meantime: the pid file is created
+# exclusively, so the stealer's recorded pid survives the late write.
+test_lock_directory_late_claim_loses_after_recreate() {
+  local dir state lockdir deny out stealer after
+  dir=$(make_case lock-dir-late-claim)
+  state="$dir/state"
+  lockdir="$state/.contend.lock"
+  deny=$(make_symlink_denied_bin "$dir")
+  mkdir "$lockdir"
+  touch -t 200001010000 "$lockdir" 2>/dev/null || sleep 2
+  out=$(PATH="$deny:$PATH" FM_LOCK_UNAME=$FM_TEST_WINDOWS_UNAME FM_LOCK_STALE_AFTER=0 FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_lock_try_acquire "$2" || exit 22
+    stealer=$(cat "$2/pid" 2>/dev/null || true)
+    # The paused claimant resumes in a different process.
+    late=$(bash -c ". \"\$1\"; if fm_lock_claim_dir \"\$2\"; then echo won; else echo lost; fi" _ "$1" "$2")
+    after=$(cat "$2/pid" 2>/dev/null || true)
+    printf "late=%s stealer=%s after=%s\n" "$late" "$stealer" "$after"
+  ' _ "$LIB" "$lockdir" 2>&1)
+  case "$out" in
+    "late=lost stealer="*) ;;
+    *) fail "late directory claimant claimed a recreated lock: $out" ;;
+  esac
+  stealer=${out#*stealer=}; stealer=${stealer%% *}
+  after=${out#*after=}
+  [ -n "$stealer" ] && [ "$stealer" = "$after" ] || fail "late directory claim changed the stealer's pid: $out"
+  pass "late directory claimant cannot claim a recreated lock"
+}
+
+# A claimant whose fresh directory appears while another process holds the
+# steal mutex backs off and removes it, so the active stealer can claim.
+test_lock_directory_paused_claim_backs_off_to_stealer() {
+  local dir state lockdir deny out pid me
+  dir=$(make_case lock-dir-paused-claim)
+  state="$dir/state"
+  lockdir="$state/.contend.lock"
+  deny=$(make_symlink_denied_bin "$dir")
+  out=$(PATH="$deny:$PATH" FM_LOCK_UNAME=$FM_TEST_WINDOWS_UNAME FM_STATE_OVERRIDE="$state" bash -c '
+    . "$1"
+    fm_lock_try_acquire_steal_mutex "$2.steal" || exit 22
+    steal_owner=${FM_LOCK_OWNER_DIR:-}
+    late=$(bash -c ". \"\$1\"; mkdir \"\$2\" || exit 1; if fm_lock_claim_dir \"\$2\"; then echo won; else echo lost; fi" _ "$1" "$2")
+    if fm_lock_try_create "$2" "$steal_owner"; then stealer=won; else stealer=lost; fi
+    pid=$(cat "$2/pid" 2>/dev/null || true)
+    fm_lock_release "$2.steal"
+    printf "late=%s stealer=%s pid=%s me=%s\n" "$late" "$stealer" "$pid" "${BASHPID:-$$}"
+  ' _ "$LIB" "$lockdir" 2>&1)
+  case "$out" in
+    "late=lost stealer=won "*) ;;
+    *) fail "paused directory claimant did not back off to the active stealer: $out" ;;
+  esac
+  pid=${out#*pid=}; pid=${pid%% *}
+  me=${out#*me=}
+  [ "$pid" = "$me" ] || fail "stealer did not record its pid after the claimant backed off: $out"
+  [ ! -e "$lockdir.steal" ] || fail "steal mutex directory was not released: $out"
+  pass "paused directory claimant backs off to the active stealer"
+}
+
+# A steal mutex left by a killed stealer, and the nested marker the former
+# recursive reclaim could leave beside it, are reaped once without nesting
+# further, so a dead-holder primary lock stays recoverable.
+test_lock_directory_recovers_dead_steal_chain() {
+  local dir state lockdir deny rc marker dead
+  dir=$(make_case lock-dir-dead-steal-chain)
+  state="$dir/state"
+  lockdir="$state/.contend.lock"
+  deny=$(make_symlink_denied_bin "$dir")
+  dead=$(dead_pid)
+  for marker in "$lockdir" "$lockdir.steal" "$lockdir.steal.steal"; do
+    mkdir "$marker"
+    printf '%s\n' "$dead" > "$marker/pid"
+    touch -t 200001010000 "$marker" 2>/dev/null || true
+  done
+  rc=0
+  PATH="$deny:$PATH" FM_LOCK_UNAME=$FM_TEST_WINDOWS_UNAME FM_STATE_OVERRIDE="$state" bash -c '
+    FUNCNEST=40
+    . "$1"
+    fm_lock_try_acquire "$2" || exit 8
+    [ "$(cat "$2/pid" 2>/dev/null)" = "${BASHPID:-$$}" ] || exit 9
+    fm_lock_release "$2"
+  ' _ "$LIB" "$lockdir" || rc=$?
+  [ "$rc" -eq 0 ] || fail "dead directory steal chain kept the lock unrecoverable (rc=$rc)"
+  for marker in "$lockdir" "$lockdir.steal" "$lockdir.steal.steal"; do
+    [ ! -e "$marker" ] || fail "dead directory lock marker remained: $marker"
+  done
+  pass "dead directory steal chain is reaped without nested recursion"
+}
+
+# Re-run the format-independent lock contract (single winner, dead-holder
+# steal, single stealer, live steal mutex, live holder, empty-pid grace, and the
+# watcher singleton built on it) with the library forced onto the directory
+# format. On a Windows host without symlink rights this is the same format the
+# first pass already used; on Linux and macOS it is the only coverage of it.
+run_lock_contract_in_directory_format() {
+  local deny
+  deny=$(make_symlink_denied_bin "$TMP_ROOT")
+  (
+    TMP_ROOT="$TMP_ROOT/directory-format"
+    mkdir -p "$TMP_ROOT"
+    PATH="$deny:$PATH"
+    FM_LOCK_UNAME=$FM_TEST_WINDOWS_UNAME
+    export PATH FM_LOCK_UNAME
+    test_singleton_start
+    test_stale_watch_lock_reclaimed
+    test_lock_single_winner_under_concurrency
+    test_lock_steals_dead_pid_lock
+    test_lock_stale_steal_single_winner_under_concurrency
+    test_lock_live_steal_mutex_is_not_reclaimed
+    test_lock_does_not_steal_live_lock
+    test_lock_empty_pid_uses_minimum_grace
+  ) | sed 's/^ok - /ok - directory format: /'
+  [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+}
+
 test_singleton_start
 test_pid_identity_is_locale_invariant
 test_proc_pid_identity_ignores_wall_clock_and_detects_pid_reuse
@@ -1026,6 +1254,12 @@ test_lock_does_not_steal_live_lock
 test_lock_empty_pid_uses_minimum_grace
 test_lock_late_claim_loses_after_recreate
 test_lock_paused_mid_acquire_claim_fails_during_steal
+test_lock_symlink_denied_uses_directory_lock
+test_lock_symlink_denied_off_windows_fails_without_recursion
+test_lock_directory_late_claim_loses_after_recreate
+test_lock_directory_paused_claim_backs_off_to_stealer
+test_lock_directory_recovers_dead_steal_chain
+run_lock_contract_in_directory_format
 test_watch_restart_rejects_reused_pid
 test_watch_restart_attaches_to_healthy_peer
 test_watcher_self_evicts_on_lock_takeover

@@ -148,6 +148,57 @@ fm_lock_clean_known_files() {
     2>/dev/null || true
 }
 
+# Lock publication formats. The normal format is a symlink <lockdir> -> a
+# private owner directory that already holds the claimant's pid, published
+# atomically by `ln -s`. A Windows host (Git Bash/MSYS/Cygwin) whose process
+# may not create symlinks - no Developer Mode and no
+# SeCreateSymbolicLinkPrivilege - cannot use that format at all: nativestrict
+# `ln -s` fails with "Operation not permitted" on every call, and the msys
+# default would deep-copy the owner directory instead. There the lock falls
+# back to the directory format: <lockdir> is a real directory created by an
+# atomic mkdir, and its pid file is created exclusively (noclobber, O_EXCL), so
+# exactly one claimant can record itself in it even when a stealer replaced
+# the directory under a paused claimant. Every reader and remover here already
+# accepts a real lock directory (the pid read through the path, the empty
+# mid-acquire grace, pid-checked release, stale-directory reaping), so link and
+# directory holders interoperate on one host - e.g. an elevated shell that may
+# create symlinks beside an unprivileged one that may not. The fallback is
+# taken once per process, on the first denied link, and only on a Windows
+# host; macOS and Linux keep the link format unconditionally.
+# FM_LOCK_UNAME pins the host answer for tests.
+_FM_LOCK_DIR_FORMAT=0
+
+fm_lock_host_is_windows() {
+  case "${FM_LOCK_UNAME:-$_FM_UNAME}" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+  esac
+  return 1
+}
+
+# fm_lock_link_denied <lockdir>: after a failed `ln -s`, true only when the
+# failure was the host refusing the symlink rather than a lost race - the lock
+# path is still free - on a Windows host.
+fm_lock_link_denied() {
+  local lockdir=$1
+  fm_lock_host_is_windows || return 1
+  [ ! -e "$lockdir" ] && [ ! -L "$lockdir" ]
+}
+
+# fm_lock_owns <lockdir> <owner>: true while <owner>, the FM_LOCK_OWNER_DIR an
+# acquire returned, still holds <lockdir>. A link lock is owned while it points
+# at that owner directory. A directory-format lock reports the lock path itself
+# as its owner and is owned while that real directory records this process.
+fm_lock_owns() {
+  local lockdir=$1 owner=$2
+  [ -n "$owner" ] || return 1
+  if [ "$owner" = "$lockdir" ]; then
+    [ -d "$lockdir" ] && [ ! -L "$lockdir" ] || return 1
+    [ "$(cat "$lockdir/pid" 2>/dev/null || true)" = "${BASHPID:-$$}" ]
+    return
+  fi
+  fm_lock_points_to_owner "$lockdir" "$owner"
+}
+
 fm_lock_abs_path() {
   local path=$1 dir base
   dir=$(dirname "$path")
@@ -205,7 +256,7 @@ fm_lock_claim_blocked_by_steal() {
   local lockdir=$1 allowed_steal_owner=${2:-} steal
   steal="$lockdir.steal"
   [ -e "$steal" ] || [ -L "$steal" ] || return 1
-  if [ -n "$allowed_steal_owner" ] && fm_lock_points_to_owner "$steal" "$allowed_steal_owner"; then
+  if [ -n "$allowed_steal_owner" ] && fm_lock_owns "$steal" "$allowed_steal_owner"; then
     return 1
   fi
   return 0
@@ -237,9 +288,48 @@ fm_lock_claim() {
   return 0
 }
 
+# fm_lock_claim_dir <lockdir> [allowed-steal-owner]: record this process in a
+# directory-format lock it just created. The pid file is created exclusively,
+# so a claimant that paused between its mkdir and this write cannot overwrite
+# the pid of a stealer that meanwhile replaced the directory: whichever process
+# creates the pid file first holds the lock, and every later claimant fails
+# without touching it. A claim made while another process's steal mutex is
+# held backs off, exactly as fm_lock_claim does for the link format.
+fm_lock_claim_dir() {
+  local lockdir=$1 allowed_steal_owner=${2:-} mypid back noclobber=0
+  mypid=${BASHPID:-$$}
+  case $- in *C*) noclobber=1 ;; esac
+  set -C
+  if ! { printf '%s\n' "$mypid" > "$lockdir/pid"; } 2>/dev/null; then
+    [ "$noclobber" -eq 1 ] || set +C
+    return 1
+  fi
+  [ "$noclobber" -eq 1 ] || set +C
+  back=$(cat "$lockdir/pid" 2>/dev/null || true)
+  [ "$back" = "$mypid" ] || return 1
+  if fm_lock_claim_blocked_by_steal "$lockdir" "$allowed_steal_owner"; then
+    fm_lock_release "$lockdir"
+    return 1
+  fi
+  return 0
+}
+
+fm_lock_try_create_dir() {
+  local lockdir=$1 allowed_steal_owner=${2:-}
+  FM_LOCK_OWNER_DIR=
+  mkdir "$lockdir" 2>/dev/null || return 1
+  fm_lock_claim_dir "$lockdir" "$allowed_steal_owner" || return 1
+  FM_LOCK_OWNER_DIR=$lockdir
+  return 0
+}
+
 fm_lock_try_create() {
   local lockdir=$1 allowed_steal_owner=${2:-} ownerdir
   FM_LOCK_OWNER_DIR=
+  if [ "$_FM_LOCK_DIR_FORMAT" -eq 1 ]; then
+    fm_lock_try_create_dir "$lockdir" "$allowed_steal_owner"
+    return
+  fi
   ownerdir=$(fm_lock_owner_dir "$lockdir") || return 1
   if [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
     fm_lock_discard_owner "$ownerdir"
@@ -254,8 +344,9 @@ fm_lock_try_create() {
   # directory instead, which breaks this whole acquire - readlink fails, the
   # copy's pid file names the acquirer itself, and the watcher reports itself
   # as an already-running peer forever. nativestrict fails cleanly (exit
-  # nonzero, no lockdir) when Windows denies symlink creation, which this
-  # branch already handles. On non-Windows the MSYS variable is ignored.
+  # nonzero, no lockdir) when Windows denies symlink creation; that denial
+  # switches this process to the directory format (see fm_lock_host_is_windows).
+  # On non-Windows the MSYS variable is ignored.
   if MSYS=winsymlinks:nativestrict ln -s "$ownerdir" "$lockdir" 2>/dev/null && fm_lock_points_to_owner "$lockdir" "$ownerdir"; then
     if fm_lock_claim "$lockdir" "$ownerdir" "$allowed_steal_owner"; then
       FM_LOCK_OWNER_DIR=$ownerdir
@@ -266,6 +357,12 @@ fm_lock_try_create() {
     fi
   else
     fm_lock_remove_stray_owner_link "$lockdir" "$ownerdir"
+    if fm_lock_link_denied "$lockdir"; then
+      fm_lock_discard_owner "$ownerdir"
+      _FM_LOCK_DIR_FORMAT=1
+      fm_lock_try_create_dir "$lockdir" "$allowed_steal_owner"
+      return
+    fi
   fi
   fm_lock_discard_owner "$ownerdir"
   return 1
@@ -314,6 +411,96 @@ fm_lock_recheck_stale_owner() {
   return 0
 }
 
+# fm_lock_reap_dead_directory <lockdir>
+# Remove a real-directory lock whose holder is dead, without a nested mutex.
+# Cleanup is pinned to that directory through cwd: a competing reaper may
+# remove its name and publish a successor, but the pid check and file cleanup
+# below cannot follow the name to the successor, and the final rmdir by name
+# cannot remove a successor that already recorded its pid (it is not empty).
+# A successor caught between its mkdir and its exclusive pid write loses that
+# write and backs off, so it never ends up holding a removed directory.
+# Ported from upstream firstmate's stale-directory reaper (#8381), without the
+# pid-start identity and nested-owner checks this fork does not carry.
+fm_lock_reap_dead_directory() {
+  local lockdir=$1 lock_abs
+  lock_abs=$(fm_lock_abs_path "$lockdir") || return 1
+  (
+    cd -- "$lock_abs" 2>/dev/null || exit 1
+    [ ! -L "$lock_abs" ] && [ . -ef "$lock_abs" ] || exit 1
+    directory_pid=$(cat ./pid 2>/dev/null || true)
+    fm_pid_alive "$directory_pid" && exit 1
+    fm_lock_mid_acquire_is_fresh . "$directory_pid" && exit 1
+    fm_lock_clean_known_files .
+    rmdir -- "$lock_abs" 2>/dev/null
+  )
+}
+
+# fm_lock_reap_dead_link <lockdir>
+# Remove a lock whose holder is dead without a nested mutex: a real directory
+# through fm_lock_reap_dead_directory, a link by election. For links, renaming
+# the dead owner directory to this process's tombstone elects exactly one
+# reaper, so a competing reaper that verified the same dead owner cannot remove
+# a successor's link. A reaper that died after winning leaves its tombstone; a
+# later reaper re-elects itself by renaming that dead reaper's tombstone, and a
+# reaper whose own election a trap interrupted resumes it from its tombstone.
+# Ported from upstream firstmate (#5728).
+fm_lock_reap_dead_link() {
+  local lockdir=$1 owner pid token tomb current
+  if [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
+    fm_lock_reap_dead_directory "$lockdir"
+    return
+  fi
+  [ -L "$lockdir" ] || return 1
+  owner=$(fm_lock_link_owner "$lockdir" 2>/dev/null) || return 1
+  current=${BASHPID:-$$}
+  if [ -d "$owner" ]; then
+    pid=$(cat "$owner/pid" 2>/dev/null || true)
+    fm_lock_recheck_stale_owner "$lockdir" "$owner" "$pid" || return 1
+    token=$owner
+  else
+    token=
+    for tomb in "$owner".reaped.*; do
+      [ -d "$tomb" ] || continue
+      if [ "${tomb##*.reaped.}" != "$current" ]; then
+        fm_pid_alive "${tomb##*.reaped.}" && return 1
+      fi
+      token=$tomb
+    done
+    [ -n "$token" ] || return 1
+  fi
+  tomb="$owner.reaped.$current"
+  if [ "$token" != "$tomb" ]; then
+    mv -- "$token" "$tomb" 2>/dev/null || return 1
+  fi
+  if fm_lock_points_to_owner "$lockdir" "$owner"; then
+    rm -f "$lockdir" 2>/dev/null || true
+  fi
+  fm_lock_discard_owner "$tomb"
+}
+
+# Acquire the short-lived steal mutex without recursively creating another
+# steal mutex. A dead holder is reaped once; a dead nested steal marker left by
+# the former recursive reclaim is reaped too so it cannot block the claim. A
+# hold abandoned by this very process (a trap interrupted its critical section)
+# is reclaimed. This replaces the former recursive fm_lock_try_acquire on
+# "<lock>.steal", which never terminated when every create failed - each level
+# recursed into "<lock>.steal.steal..." until bash overflowed its stack and
+# segfaulted (seen on Windows hosts that deny symlinks). Ported from upstream
+# firstmate (#5728).
+fm_lock_try_acquire_steal_mutex() {  # <steal-lock>
+  local lockdir=$1 current
+  FM_LOCK_OWNER_DIR=
+  fm_lock_try_create "$lockdir" && return 0
+  current=${BASHPID:-$$}
+  fm_lock_reap_dead_link "$lockdir.steal" || true
+  if [ "$(cat "$lockdir/pid" 2>/dev/null || true)" = "$current" ]; then
+    fm_lock_remove_path "$lockdir" || true
+  elif [ -e "$lockdir" ] || [ -L "$lockdir" ]; then
+    fm_lock_reap_dead_link "$lockdir" || return 1
+  fi
+  fm_lock_try_create "$lockdir"
+}
+
 fm_lock_try_acquire() {
   local lockdir=$1 pid steal cur rc steal_owner primary_owner
   FM_LOCK_HELD_PID=
@@ -334,7 +521,7 @@ fm_lock_try_acquire() {
   fi
 
   steal="$lockdir.steal"
-  if ! fm_lock_try_acquire "$steal"; then
+  if ! fm_lock_try_acquire_steal_mutex "$steal"; then
     FM_LOCK_HELD_PID=$(cat "$lockdir/pid" 2>/dev/null || true)
     FM_LOCK_OWNER_DIR=
     return 1
@@ -354,7 +541,7 @@ fm_lock_try_acquire() {
     FM_LOCK_OWNER_DIR=
     return 1
   fi
-  if ! fm_lock_points_to_owner "$steal" "$steal_owner"; then
+  if ! fm_lock_owns "$steal" "$steal_owner"; then
     fm_lock_release "$steal"
     FM_LOCK_HELD_PID=$(cat "$lockdir/pid" 2>/dev/null || true)
     FM_LOCK_OWNER_DIR=

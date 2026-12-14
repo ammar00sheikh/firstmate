@@ -233,7 +233,10 @@ fm_backend_herdr_send_text_line "$SUPERVISOR_TARGET" "bash '$LOOP_SCRIPT' '$LOG_
 sleep 1  # let the loop start and settle
 
 # --- herdr shim: forwards to the real binary, optionally swallows one Enter --
-REAL_HERDR=$(command -v herdr)
+# The PATH binary, never a shell function: on Windows bin/fm-hidden-lib.sh
+# shadows herdr with a no-flash function, so `command -v` would answer the
+# bare name and the shim below would exec itself forever.
+REAL_HERDR=$(type -P herdr)
 HERDR_SHIM_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-herdr-shim.XXXXXX")
 cat > "$HERDR_SHIM_DIR/herdr" <<SHIM
 #!/usr/bin/env bash

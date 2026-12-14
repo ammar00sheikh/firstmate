@@ -15,7 +15,10 @@ command -v jq >/dev/null 2>&1 || { echo 'skip: jq not found'; exit 0; }
 command -v python3 >/dev/null 2>&1 || { echo 'skip: python3 not found'; exit 0; }
 [ -x "$HERDR_LAB_HELPER" ] || { echo "skip: Herdr lab helper not executable at $HERDR_LAB_HELPER"; exit 0; }
 
-REAL_HERDR=$(command -v herdr)
+# The PATH binary, never a shell function: on Windows bin/fm-hidden-lib.sh
+# shadows herdr with a no-flash function, so `command -v` would answer the
+# bare name and the shim below would exec itself forever.
+REAL_HERDR=$(type -P herdr)
 HERDR_ORIGINAL_PATH=$PATH
 TMP_ROOT=$(mktemp -d "$(cd "${TMPDIR:-/tmp}" && pwd -P)/fm-herdr-session-cleanup-e2e.XXXXXX")
 FAKEBIN="$TMP_ROOT/fakebin"

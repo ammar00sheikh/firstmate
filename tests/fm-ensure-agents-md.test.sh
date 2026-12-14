@@ -99,6 +99,10 @@ test_promoted_claude_md_without_trailing_newline_keeps_blank_separator() {
 
 test_existing_agents_md_with_symlink_gains_self_governance() {
   local repo agents out count
+  if ! fm_test_host_can_symlink; then
+    pass "existing agents md with symlink gains self governance skipped: host cannot create the symlink fixture"
+    return 0
+  fi
   repo="$TMP_ROOT/existing-symlinked-project"
   mkdir -p "$repo"
   printf '# Existing agent memory\n\nBuild with make.\n' > "$repo/AGENTS.md"
@@ -127,6 +131,10 @@ test_existing_agents_md_with_symlink_gains_self_governance() {
 
 test_correct_symlink_migrates_to_pointer_without_clobbering_agents() {
   local repo agents out
+  if ! fm_test_host_can_symlink; then
+    pass "correct symlink migrates to pointer without clobbering agents skipped: host cannot create the symlink fixture"
+    return 0
+  fi
   repo="$TMP_ROOT/symlink-migrate-project"
   mkdir -p "$repo"
   printf '# Unique agent memory\n\nDo not clobber this payload.\n\n## Maintaining this file\n\nKeep this file for knowledge useful to almost every future agent session in this project.\nDo not repeat what the codebase already shows; point to the authoritative file or command instead.\nPrefer rewriting or pruning existing entries over appending new ones.\nWhen updating this file, preserve this bar for all agents and keep entries concise.\n' > "$repo/AGENTS.md"
@@ -221,6 +229,10 @@ test_existing_crlf_agents_md_with_section_stays_unchanged() {
 
 test_existing_crlf_agents_md_without_section_preserves_crlf() {
   local repo agents out
+  if ! fm_test_host_can_symlink; then
+    pass "existing crlf agents md without section preserves crlf skipped: host cannot create the symlink fixture"
+    return 0
+  fi
   repo="$TMP_ROOT/crlf-injected-project"
   mkdir -p "$repo"
   printf '%s\r\n' \
@@ -292,6 +304,10 @@ test_distinct_real_files_are_refused() {
 
 test_agents_md_symlink_is_refused() {
   local repo out rc
+  if ! fm_test_host_can_symlink; then
+    pass "agents md symlink is refused skipped: host cannot create the symlink fixture"
+    return 0
+  fi
   repo="$TMP_ROOT/agents-symlink-project"
   mkdir -p "$repo"
   printf '# payload\n' > "$repo/payload.md"
@@ -307,6 +323,10 @@ test_agents_md_symlink_is_refused() {
 
 test_wrong_target_symlink_is_refused() {
   local repo out rc
+  if ! fm_test_host_can_symlink; then
+    pass "wrong target symlink is refused skipped: host cannot create the symlink fixture"
+    return 0
+  fi
   repo="$TMP_ROOT/wrong-target-project"
   mkdir -p "$repo"
   printf '# Agents memory\n' > "$repo/AGENTS.md"

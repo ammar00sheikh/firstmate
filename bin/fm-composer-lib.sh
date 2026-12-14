@@ -206,10 +206,17 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
   if fm_composer_idle_matches "$content" "$idle_re" "$idle_case"; then
     printf 'empty'; return 0
   fi
-  # Strip a leading prompt glyph, then re-judge the remainder.
+  # Strip a leading prompt glyph, then re-judge the remainder. The multibyte
+  # agent glyphs are removed as literal byte sequences, never with `?`: `?`
+  # matches one CHARACTER under a UTF-8 locale but one BYTE under C/POSIX - the
+  # locale Git Bash runs with when LANG/LC_* are unset - where `${content#??}`
+  # left two bytes of `❯` behind and an idle "❯ Type a message..." read as
+  # pending. The trim below removes the separating space. (Upstream firstmate
+  # made its glyph strips byte-exact for the same reason.)
   case "$content" in
-    '❯ '*|'› '*|'> '*|'$ '*|'% '*|'# '*) content=${content#??} ;;
-    '❯'*|'›'*|'>'*|'$'*|'%'*|'#'*) content=${content#?} ;;
+    '❯'*) content=${content#'❯'} ;;
+    '›'*) content=${content#'›'} ;;
+    '>'*|'$'*|'%'*|'#'*) content=${content#?} ;;
   esac
   content="${content#"${content%%[![:space:]]*}"}"
   content="${content%"${content##*[![:space:]]}"}"

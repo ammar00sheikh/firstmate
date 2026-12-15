@@ -1736,7 +1736,7 @@ fi
 # live; sometimes bash - the treehouse subshell is nondeterministic there), so
 # the POSIX launch line above silently fails ('export' / 'VAR=x cmd' are not
 # cmd syntax) while the spawn still reports success. Replace it with a
-# `cmd /c "set "VAR=..." & ... & claude ..."` line. Verified live on the
+# `cmd /c "set "VAR=..."& ...& claude ..."` line. Verified live on the
 # captain's host: the launch contract fully holds in cmd.exe panes. In an
 # msys bash pane the bare /c flag is path-converted to C:/, so an interactive
 # cmd starts and claude never launches (failure signature: the pane sitting
@@ -1750,9 +1750,10 @@ fi
 # closed by an adjacent `&` with no space before it: bash and PowerShell
 # collapse the quote pairs, and cmd's `set VAR=value &` would then keep the
 # space as part of the value (a "false " suggestion flag, a " " override
-# that is set rather than cleared). In a PowerShell pane claude launches, but GOTMPDIR
-# arrives empty, the suggestion value gains a trailing space, and a `set`
-# env dump lands in the pane. cmd cannot expand the multi-line
+# that is set rather than cleared). In a PowerShell pane (observed with the
+# earlier space-separated ` & ` form) claude launches, but GOTMPDIR arrives
+# empty, the suggestion value gains a trailing space, and a `set` env dump
+# lands in the pane. cmd cannot expand the multi-line
 # encoded brief as a positional argument, so claude launches BARE and the
 # brief arrives as a pointer message once the composer is ready (the same
 # two-step delivery the kimi adapter uses). GOTMPDIR rides the same line in

@@ -531,6 +531,7 @@ C:\Users\<user>\AppData\Local\Temp\FMTEST~1
 
 The validation pipeline's test step executed the exact typed `cmd /c` launch line under cmd.exe, bash, and PowerShell panes on this host on 2026-07-31.
 Observed: only cmd.exe satisfies the full contract; msys bash path-converts the bare `/c` flag so an interactive cmd starts and claude never launches (manual workarounds verified in that session: `cmd //c` or `MSYS_NO_PATHCONV=1`), and PowerShell launches claude but loses GOTMPDIR.
-The cmd.exe-pane assumption and failure signatures are owned by the launch comment in `bin/fm-spawn.sh`; a per-shell probe launch is deferred follow-up work.
+The launch now types `export MSYS_NO_PATHCONV=1` before that line so a Git Bash pane passes `/c` through, and `tests/fm-spawn-windows-launch.test.sh` replays the exact typed bytes through a real Git Bash and a real cmd.exe on Windows hosts.
+The pane-shell contract and failure signatures, including the PowerShell residual above, are owned by the launch comment in `bin/fm-spawn.sh`.
 
 The older dated claims embedded in code comments (2026-07-15 psmux frozen pane path and msys ps/ln behavior on Windows 10; 2026-07-21 herdr 0.7.4-preview protocol 16 `pane get` nulls on Windows 11) are owned by those comments; this record does not restate their transcripts.

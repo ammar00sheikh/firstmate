@@ -1752,6 +1752,17 @@ test_list_live_parses_native_windows_jq_crlf() {
   pass "herdr adapter parses multi-line output from a CRLF-emitting native Windows jq (shim is Windows-only)"
 }
 
+test_jq_shim_leaves_missing_jq_missing_on_windows() {
+  local dir bash_bin out
+  dir="$TMP_ROOT/jq-shim-no-jq"; mkdir -p "$dir/empty-path"
+  bash_bin=$(command -v bash) || fail "bash is required"
+  out=$( PATH="$dir/empty-path" FM_JQ_UNAME=MINGW64_NT-10.0-26100 "$bash_bin" -c \
+    '. "$0/bin/fm-jq-lib.sh"; if command -v jq >/dev/null 2>&1; then echo present; else echo missing; fi' "$ROOT" )
+  [ "$out" = missing ] \
+    || fail "with no jq on PATH a Windows host must still report jq missing after sourcing the shim, got '$out'"
+  pass "jq CRLF shim is not defined on Windows when no real jq is on PATH, so missing-jq probes still fail"
+}
+
 # --- target parsing, key normalization ---------------------------------------
 
 test_parse_target() {
@@ -3238,6 +3249,7 @@ test_projection_recovery_is_read_only_and_refuses_live_duplicate_risk
 test_workspace_find_matches_only_this_homes_own_label
 test_list_live_scoped_to_this_homes_workspace_only
 test_list_live_parses_native_windows_jq_crlf
+test_jq_shim_leaves_missing_jq_missing_on_windows
 test_parse_target
 test_normalize_key
 test_capture_calls_pane_read

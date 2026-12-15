@@ -100,18 +100,29 @@ EOF
   ensure_maintenance_section
 }
 
-# Canonical CLAUDE.md pointer: a real file, never a symlink. Byte-identical
-# two-line form so a stray write clobbers only this recoverable pointer.
+# Canonical CLAUDE.md pointer: a real file, never a symlink. Always written in
+# this exact two-line LF form so a stray write clobbers only this recoverable
+# pointer.
+CLAUDE_POINTER_HEAD='<!-- Points Claude at AGENTS.md via import; edit AGENTS.md, not this file. -->'
+CLAUDE_POINTER_IMPORT='@AGENTS.md'
+
 claude_pointer_content() {
-  cat <<'EOF'
-<!-- Points Claude at AGENTS.md via import; edit AGENTS.md, not this file. -->
-@AGENTS.md
-EOF
+  printf '%s\n%s\n' "$CLAUDE_POINTER_HEAD" "$CLAUDE_POINTER_IMPORT"
 }
 
+# An existing file is the canonical pointer when it holds those two lines with
+# each line ending in LF or CRLF and the final line ending optional, so a CRLF
+# checkout (core.autocrlf=true) is recognized and left as it is.
 is_canonical_claude_pointer() {
   [ -f "$CLAUDE" ] && [ ! -L "$CLAUDE" ] || return 1
-  claude_pointer_content | cmp -s - "$CLAUDE"
+  local eol1 eol2
+  for eol1 in $'\n' $'\r\n'; do
+    for eol2 in $'\n' $'\r\n' ''; do
+      printf '%s%s%s%s' "$CLAUDE_POINTER_HEAD" "$eol1" "$CLAUDE_POINTER_IMPORT" "$eol2" \
+        | cmp -s - "$CLAUDE" && return 0
+    done
+  done
+  return 1
 }
 
 # Write the canonical pointer as a regular file. Unlink a symlink first so the

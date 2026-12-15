@@ -12,6 +12,8 @@
 # Sourcing this lib on a Windows host (Git Bash/MSYS/Cygwin) defines a `jq`
 # shell function that runs the real jq and removes a CR only where it precedes
 # a line end, preserving jq's exit status. A CR inside a value is left alone.
+# The function is defined only when a real jq (jq or jq.exe) is on PATH, so a
+# missing jq still fails every `command -v jq` probe.
 # On every other host it defines nothing, so POSIX behavior is byte-identical.
 # An already-defined jq function (a test double, or an earlier source) is kept.
 #
@@ -33,7 +35,8 @@ fm_jq_host_is_windows() {
 }
 
 if [ "${FM_JQ_CRLF_GUARD:-1}" != 0 ] && ! declare -F jq >/dev/null 2>&1 \
-   && fm_jq_host_is_windows; then
+   && fm_jq_host_is_windows \
+   && { type -P jq >/dev/null 2>&1 || type -P jq.exe >/dev/null 2>&1; }; then
   jq() {
     command jq "$@" | sed $'s/\r$//'
     return "${PIPESTATUS[0]}"

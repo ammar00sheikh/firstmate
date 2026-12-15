@@ -282,6 +282,73 @@ test_canonical_pointer_is_accepted_when_both_are_real_files() {
   pass "fm-ensure-agents-md.sh: canonical real CLAUDE.md pointer is not a conflict"
 }
 
+write_complete_agents_md() {
+  printf '# Existing agent memory\n\n## Maintaining this file\n\nKeep this file for knowledge useful to almost every future agent session in this project.\nDo not repeat what the codebase already shows; point to the authoritative file or command instead.\nPrefer rewriting or pruning existing entries over appending new ones.\nWhen updating this file, preserve this bar for all agents and keep entries concise.\n' > "$1/AGENTS.md"
+}
+
+POINTER_HEAD='<!-- Points Claude at AGENTS.md via import; edit AGENTS.md, not this file. -->'
+
+test_crlf_pointer_is_accepted_when_both_are_real_files() {
+  local repo out variant
+  for variant in crlf crlf-no-final-eol lf-no-final-eol; do
+    repo="$TMP_ROOT/both-real-$variant-pointer-project"
+    mkdir -p "$repo"
+    write_complete_agents_md "$repo"
+    case "$variant" in
+      crlf) printf '%s\r\n%s\r\n' "$POINTER_HEAD" '@AGENTS.md' > "$repo/CLAUDE.md" ;;
+      crlf-no-final-eol) printf '%s\r\n%s' "$POINTER_HEAD" '@AGENTS.md' > "$repo/CLAUDE.md" ;;
+      lf-no-final-eol) printf '%s\n%s' "$POINTER_HEAD" '@AGENTS.md' > "$repo/CLAUDE.md" ;;
+    esac
+    cp "$repo/AGENTS.md" "$repo/.agents-before"
+    cp "$repo/CLAUDE.md" "$repo/.claude-before"
+    out=$("$ROOT/bin/fm-ensure-agents-md.sh" "$repo" 2>&1) \
+      || fail "fm-ensure-agents-md.sh refused a $variant CLAUDE.md pointer: $out"
+    assert_contains "$out" "unchanged:" "$variant pointer plus AGENTS.md was not reported unchanged"
+    cmp -s "$repo/.claude-before" "$repo/CLAUDE.md" \
+      || fail "$variant CLAUDE.md pointer was rewritten"
+    cmp -s "$repo/.agents-before" "$repo/AGENTS.md" \
+      || fail "$variant pointer run modified AGENTS.md"
+  done
+  pass "fm-ensure-agents-md.sh: CRLF and no-final-newline CLAUDE.md pointers are canonical and left untouched"
+}
+
+test_crlf_pointer_alone_is_kept_not_promoted() {
+  local repo out
+  repo="$TMP_ROOT/crlf-pointer-only-project"
+  mkdir -p "$repo"
+  printf '%s\r\n%s\r\n' "$POINTER_HEAD" '@AGENTS.md' > "$repo/CLAUDE.md"
+  cp "$repo/CLAUDE.md" "$repo/.claude-before"
+  out=$("$ROOT/bin/fm-ensure-agents-md.sh" "$repo" 2>&1) \
+    || fail "fm-ensure-agents-md.sh failed on a lone CRLF CLAUDE.md pointer: $out"
+  assert_contains "$out" "kept CLAUDE.md" "a lone CRLF pointer was not kept as the pointer"
+  cmp -s "$repo/.claude-before" "$repo/CLAUDE.md" \
+    || fail "a lone CRLF CLAUDE.md pointer was rewritten"
+  assert_present "$repo/AGENTS.md" "AGENTS.md skeleton was not created"
+  assert_grep "## Maintaining this file" "$repo/AGENTS.md" "AGENTS.md skeleton missing self-governance section"
+  ! grep -Fq '@AGENTS.md' "$repo/AGENTS.md" \
+    || fail "a lone CRLF pointer was promoted into AGENTS.md"
+  pass "fm-ensure-agents-md.sh: a lone CRLF CLAUDE.md pointer is kept, not promoted"
+}
+
+test_crlf_pointer_with_other_content_is_refused() {
+  local repo out rc
+  repo="$TMP_ROOT/crlf-pointer-plus-content-project"
+  mkdir -p "$repo"
+  write_complete_agents_md "$repo"
+  printf '%s\r\n%s\r\n%s\r\n' "$POINTER_HEAD" '@AGENTS.md' 'Run tests with make test.' > "$repo/CLAUDE.md"
+  cp "$repo/AGENTS.md" "$repo/.agents-before"
+  cp "$repo/CLAUDE.md" "$repo/.claude-before"
+  out=$("$ROOT/bin/fm-ensure-agents-md.sh" "$repo" 2>&1)
+  rc=$?
+  [ "$rc" -ne 0 ] || fail "expected a non-zero exit for a CLAUDE.md with content beyond the pointer"
+  assert_contains "$out" "conflict:" "CLAUDE.md with content beyond the pointer did not report a conflict"
+  cmp -s "$repo/.agents-before" "$repo/AGENTS.md" \
+    || fail "pointer-plus-content refusal modified AGENTS.md"
+  cmp -s "$repo/.claude-before" "$repo/CLAUDE.md" \
+    || fail "pointer-plus-content refusal modified CLAUDE.md"
+  pass "fm-ensure-agents-md.sh: a CRLF pointer with extra content is still a conflict"
+}
+
 test_distinct_real_files_are_refused() {
   local repo out rc
   repo="$TMP_ROOT/distinct-real-files-project"
@@ -384,6 +451,9 @@ test_existing_agents_md_with_section_reports_unchanged
 test_existing_crlf_agents_md_with_section_stays_unchanged
 test_existing_crlf_agents_md_without_section_preserves_crlf
 test_canonical_pointer_is_accepted_when_both_are_real_files
+test_crlf_pointer_is_accepted_when_both_are_real_files
+test_crlf_pointer_alone_is_kept_not_promoted
+test_crlf_pointer_with_other_content_is_refused
 test_distinct_real_files_are_refused
 test_agents_md_symlink_is_refused
 test_wrong_target_symlink_is_refused

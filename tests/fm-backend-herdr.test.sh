@@ -1756,6 +1756,7 @@ test_jq_shim_leaves_missing_jq_missing_on_windows() {
   local dir bash_bin out
   dir="$TMP_ROOT/jq-shim-no-jq"; mkdir -p "$dir/empty-path"
   bash_bin=$(command -v bash) || fail "bash is required"
+  # shellcheck disable=SC2016 # $0 is expanded by the inner bash -c script.
   out=$( PATH="$dir/empty-path" FM_JQ_UNAME=MINGW64_NT-10.0-26100 "$bash_bin" -c \
     '. "$0/bin/fm-jq-lib.sh"; if command -v jq >/dev/null 2>&1; then echo present; else echo missing; fi' "$ROOT" )
   [ "$out" = missing ] \

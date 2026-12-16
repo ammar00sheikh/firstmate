@@ -307,7 +307,11 @@ jobs:
 
   macos-stock-bash:
     name: Stock macOS Bash snapshot compatibility
-    runs-on: macos-latest
+    # Only stock /bin/bash 3.2.57 and jq matter here, not the CPU. The hosted
+    # arm64 macOS pool (macos-latest) repeatedly cancelled this job unstarted
+    # ("not acquired by Runner ... capacity constraints"; 2026-12), so use the
+    # separate x86_64 pool. Move back to an arm64 label if the Intel image retires.
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6

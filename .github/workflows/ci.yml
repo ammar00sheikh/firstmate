@@ -107,10 +107,11 @@ jobs:
   tests-portable-serial:
     name: Behavior portable serial
     runs-on: ubuntu-latest
-    # Measured serial remainder is ~13 min wall without Herdr. Cap is a hang
-    # tripwire above observed p99 script cost and suite wall, not the expected
-    # healthy end (interim 25m full-suite slack reduced after sharding).
-    timeout-minutes: 20
+    # Measured serial remainder is ~19 min wall without Herdr on healthy runs
+    # (main and PR runs, 2026-07/2026-12), and ordinary runner variance pushed a
+    # healthy run past a 20m cap. Cap is a hang tripwire with margin above that
+    # observed suite wall, not the expected healthy end of the lane.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:

@@ -1719,6 +1719,51 @@ test_list_live_scoped_to_this_homes_workspace_only() {
   pass "fm_backend_herdr_list_live: scoped to this home's own workspace, never a sibling home's"
 }
 
+# --- native Windows jq: CRLF output (bin/fm-jq-lib.sh) -------------------------
+
+# make_crlf_jq <fakebin>: a jq that behaves like Chocolatey's native jq.exe,
+# ending every output line in CRLF, while keeping the real jq's exit status.
+make_crlf_jq() {  # <fakebin>
+  local real_jq
+  real_jq=$(command -v jq) || fail "jq is required"
+  cat > "$1/jq" <<SH
+#!/usr/bin/env bash
+"$real_jq" "\$@" | tr -d '\r' | awk '{ printf "%s\r\n", \$0 }'
+exit "\${PIPESTATUS[0]}"
+SH
+  chmod +x "$1/jq"
+}
+
+test_list_live_parses_native_windows_jq_crlf() {
+  local dir log resp fb out
+  dir="$TMP_ROOT/list-live-crlf"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+  printf '{"result":{"workspaces":[{"workspace_id":"w1","label":"firstmate"}]}}\n' > "$resp/1.out"
+  printf '{"result":{"tabs":[{"tab_id":"w1:t1","label":"fm-alpha"},{"tab_id":"w1:t2","label":"fm-bravo"}]}}\n' > "$resp/2.out"
+  printf '{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1"},{"pane_id":"w1:p2","tab_id":"w1:t2"}]}}\n' > "$resp/3.out"
+  printf '{"result":{"panes":[{"pane_id":"w1:p1","tab_id":"w1:t1"},{"pane_id":"w1:p2","tab_id":"w1:t2"}]}}\n' > "$resp/4.out"
+  fb=$(make_herdr_fakebin "$dir")
+  make_crlf_jq "$fb"
+  out=$( PATH="$fb:$PATH" FM_JQ_UNAME=MINGW64_NT-10.0-26100 FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_list_live fmtest' "$ROOT" )
+  [ "$out" = $'fmtest:w1:p1\tfm-alpha\nfmtest:w1:p2\tfm-bravo' ] \
+    || fail "list_live under a CRLF-emitting Windows jq should parse clean rows, got $(printf '%q' "$out")"
+  out=$( FM_JQ_UNAME=Linux bash -c '. "$0/bin/fm-jq-lib.sh"; declare -F jq >/dev/null && echo shimmed || echo plain' "$ROOT" )
+  [ "$out" = plain ] || fail "the jq CRLF shim must not be installed off Windows, got '$out'"
+  pass "herdr adapter parses multi-line output from a CRLF-emitting native Windows jq (shim is Windows-only)"
+}
+
+test_jq_shim_leaves_missing_jq_missing_on_windows() {
+  local dir bash_bin out
+  dir="$TMP_ROOT/jq-shim-no-jq"; mkdir -p "$dir/empty-path"
+  bash_bin=$(command -v bash) || fail "bash is required"
+  # shellcheck disable=SC2016 # $0 is expanded by the inner bash -c script.
+  out=$( PATH="$dir/empty-path" FM_JQ_UNAME=MINGW64_NT-10.0-26100 "$bash_bin" -c \
+    '. "$0/bin/fm-jq-lib.sh"; if command -v jq >/dev/null 2>&1; then echo present; else echo missing; fi' "$ROOT" )
+  [ "$out" = missing ] \
+    || fail "with no jq on PATH a Windows host must still report jq missing after sourcing the shim, got '$out'"
+  pass "jq CRLF shim is not defined on Windows when no real jq is on PATH, so missing-jq probes still fail"
+}
+
 # --- target parsing, key normalization ---------------------------------------
 
 test_parse_target() {
@@ -2046,6 +2091,25 @@ test_composer_state_claude_unbordered_prompt_is_empty() {
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state default:w1:p2' "$ROOT" )
   [ "$out" = empty ] || fail "a genuinely idle, unbordered real-claude '❯' prompt row (no border glyph anywhere in view) should read empty, got '$out' (regression: this used to read 'unknown' forever, which is exactly what broke escalate_flush's buffer-clear)"
   pass "fm_backend_herdr_composer_state: a real-claude unbordered '❯' prompt row (no border box in view) reads empty"
+}
+
+# Live capture (2026-12-14, real claude in a herdr pane on Windows): the idle
+# composer row is `❯` + U+00A0 NO-BREAK SPACE, and `pane read --format ansi`
+# ends every row in CRLF. Under C/POSIX - Git Bash's locale when LANG/LC_* are
+# unset - the adapter's `[[:space:]]` trim removed only the NBSP's last byte,
+# leaving `❯\302`, so the idle crewmate read pending and no brief or steer
+# could be submitted. Every locale must read it empty.
+test_composer_state_claude_nbsp_crlf_prompt_is_empty_under_any_locale() {
+  local dir log resp fb out loc
+  for loc in C POSIX C.UTF-8; do
+    dir="$TMP_ROOT/composer-claude-nbsp-$loc"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    printf '\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\033[0m\r\n\xe2\x9d\xaf\xc2\xa0\r\n\033[0m\033[38;2;136;136;136m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\033[0m\r\n  Opus 5.5 | Context: 0%% used\033[0m\r\n' > "$resp/1.out"
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" LC_ALL=$loc \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state default:w1:p2' "$ROOT" )
+    [ "$out" = empty ] || fail "LC_ALL=$loc: claude's idle '❯<NBSP>' CRLF composer row should read empty, got '$out'"
+  done
+  pass "fm_backend_herdr_composer_state: claude's '❯<NBSP>' composer row reads empty under C, POSIX, and UTF-8"
 }
 
 test_composer_state_claude_unbordered_prompt_is_pending() {
@@ -3185,6 +3249,8 @@ test_projection_reclaim_replaces_only_exact_husk_and_advances_binding
 test_projection_recovery_is_read_only_and_refuses_live_duplicate_risk
 test_workspace_find_matches_only_this_homes_own_label
 test_list_live_scoped_to_this_homes_workspace_only
+test_list_live_parses_native_windows_jq_crlf
+test_jq_shim_leaves_missing_jq_missing_on_windows
 test_parse_target
 test_normalize_key
 test_capture_calls_pane_read
@@ -3208,6 +3274,7 @@ test_composer_state_pi_incomplete_separator_below_stale_generic_is_unknown
 test_composer_state_pi_separator_requires_safe_native_identity
 test_composer_state_claude_unbordered_prompt_is_empty
 test_composer_state_claude_unbordered_prompt_is_pending
+test_composer_state_claude_nbsp_crlf_prompt_is_empty_under_any_locale
 test_composer_state_bare_prompt_below_stale_bordered_banner_wins
 test_composer_state_claude_dim_prompt_suggestion_ghost_is_empty
 test_composer_state_claude_dim_ghost_row_with_real_text_is_pending

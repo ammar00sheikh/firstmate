@@ -91,6 +91,25 @@ fm_test_tmproot() {
   printf '%s\n' "$root"
 }
 
+# --- host capabilities --------------------------------------------------------
+#
+# fm_test_host_can_symlink: true when this process may create a real symlink.
+# A Windows host without Developer Mode or SeCreateSymbolicLinkPrivilege
+# refuses one (and the Git Bash default `ln -s` silently deep-copies instead),
+# so a test whose FIXTURE is a hand-made symlink cannot build it there. Such a
+# test skips with a pass line naming the reason; behavior on symlink-capable
+# hosts is unchanged.
+fm_test_host_can_symlink() {
+  local probe rc=1
+  probe=$(mktemp -d "${TMPDIR:-/tmp}/fm-symlink-probe.XXXXXX") || return 1
+  if MSYS=winsymlinks:nativestrict ln -s "$probe" "$probe/link" 2>/dev/null \
+     && [ -L "$probe/link" ]; then
+    rc=0
+  fi
+  rm -rf "$probe"
+  return "$rc"
+}
+
 # --- fakebin / PATH shims ---------------------------------------------------
 #
 # fm_fakebin <dir> creates <dir>/fakebin and echoes it; prepend it to PATH to

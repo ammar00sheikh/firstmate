@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/fm-spawn-windows-launch.test.sh - Windows cmd.exe claude launch shape.
 #
-# On Windows the pane shell after `treehouse get` is cmd.exe (sometimes bash),
+# On Windows the pane shell after `treehouse get` is cmd.exe or Git Bash,
 # so fm-spawn's POSIX claude launch line ('export GOTMPDIR=...', 'VAR=x claude
 # "$(...)"') silently fails while the spawn still reports success. The fix
 # types a `cmd /c "set "VAR=..." & claude ..."` line that parses in cmd.exe,
@@ -30,6 +30,20 @@ make_win_fakebin() {
 #!/usr/bin/env bash
 set -u
 printf '%s\n' "tmux $*" >> "${FM_FAKE_TMUX_LOG:?FM_FAKE_TMUX_LOG unset}"
+# Record each typed payload verbatim, one per line, so a test can replay the
+# exact bytes a pane shell would receive: "line:<text>" for a text line sent
+# with Enter, "literal:<text>" for a literal send.
+if [ "${1:-}" = send-keys ] && [ -n "${FM_FAKE_TMUX_TYPED:-}" ]; then
+  prev=''
+  for a in "$@"; do
+    if [ "$prev" = -l ]; then printf 'literal:%s\n' "$a" >> "$FM_FAKE_TMUX_TYPED"; fi
+    prev=$a
+  done
+  if [ "$#" -ge 5 ] && [ "${!#}" = Enter ]; then
+    n=$(($# - 1))
+    printf 'line:%s\n' "${!n}" >> "$FM_FAKE_TMUX_TYPED"
+  fi
+fi
 case "$*" in
   *"#{pane_current_path}"*) printf '%s\n' "${FM_FAKE_PANE_PATH:-}"; exit 0 ;;
   *capture-pane*)
@@ -73,7 +87,9 @@ read_case() {
 $1
 EOF
   TMUX_LOG="$CASE_DIR/tmux-log"
+  TMUX_TYPED="$CASE_DIR/tmux-typed"
   : > "$TMUX_LOG"
+  : > "$TMUX_TYPED"
 }
 
 run_spawn() {  # <id> <pinned-uname> [extra-spawn-args...]
@@ -85,7 +101,7 @@ run_spawn() {  # <id> <pinned-uname> [extra-spawn-args...]
     FM_SPAWN_NO_GUARD=1 TMUX="fake,1,0" \
     FM_SPAWN_UNAME="$pinned" \
     FM_CLAUDE_WIN_READY_POLLS=3 FM_CLAUDE_WIN_POLL_INTERVAL=0 \
-    FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_TMUX_LOG="$TMUX_LOG" \
+    FM_FAKE_PANE_PATH="$WT_DIR" FM_FAKE_TMUX_LOG="$TMUX_LOG" FM_FAKE_TMUX_TYPED="$TMUX_TYPED" \
     PATH="$FAKEBIN_DIR:$PATH" \
     "$SPAWN" "$id" "$PROJ_DIR" "$@" 2>&1
 }
@@ -101,7 +117,7 @@ test_windows_launch_is_cmd_compatible() {
   expect_code 0 "$status" "spawn should succeed on the pinned Windows host"
   assert_contains "$out" "spawned $id" "spawn did not report success"
 
-  assert_grep 'cmd /c "set "GOTMPDIR=' "$TMUX_LOG" \
+  assert_grep 'cmd /c "set "MSYS_NO_PATHCONV="& set "GOTMPDIR=' "$TMUX_LOG" \
     "the typed launch must be the cmd /c form carrying GOTMPDIR"
   # The GOTMPDIR clause sits in an UNQUOTED span once bash collapses the
   # quote pairs, where backslashes are escape characters and get eaten; the
@@ -117,7 +133,7 @@ test_windows_launch_is_cmd_compatible() {
     */*) ;;
     *) fail "the GOTMPDIR clause must carry a forward-slash path (got: $gotmp_clause)" ;;
   esac
-  assert_grep 'set "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false" & ' "$TMUX_LOG" \
+  assert_grep 'set "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"& ' "$TMUX_LOG" \
     "the cmd launch must carry the ghost-text env prefix as a set clause"
   assert_grep 'claude --dangerously-skip-permissions' "$TMUX_LOG" \
     "the cmd launch must still launch claude with permissions skipped"
@@ -128,6 +144,58 @@ test_windows_launch_is_cmd_compatible() {
   assert_grep 'Read the brief at' "$TMUX_LOG" \
     "the brief must arrive as a pointer message after the composer is ready"
   pass "Windows host types a cmd.exe-compatible claude launch and delivers a brief pointer"
+}
+
+# The pane shell left by `treehouse get` on Windows is Git Bash or cmd.exe
+# depending on the environment the terminal server was started with. Replay
+# the exact bytes fm-spawn typed - the line before the launch and the launch
+# itself - through a real Git Bash and a real cmd.exe, with a fake claude.bat
+# first on PATH, and require that claude actually starts in both, with the
+# launch env applied and MSYS_NO_PATHCONV cleared again for the agent. Before
+# the fix, bash path-converted the bare /c flag to C:/ and an interactive cmd
+# sat at its prompt instead. Needs a Windows host with cmd.exe; skipped
+# elsewhere.
+test_windows_launch_runs_claude_from_bash_and_cmd_panes() {
+  local rec id out status fake pre launch bash_out cmd_out
+  case "${OSTYPE:-}" in
+    msys*|cygwin*) ;;
+    *) pass "Windows pane-shell replay skipped: not a Windows host"; return 0 ;;
+  esac
+  command -v cmd >/dev/null 2>&1 || { pass "Windows pane-shell replay skipped: cmd.exe not found"; return 0; }
+  id=winlaunch-replay-z5
+  rec=$(make_case win-replay "$id")
+  read_case "$rec"
+
+  out=$(run_spawn "$id" MINGW64_NT-10.0)
+  status=$?
+  expect_code 0 "$status" "spawn should succeed on the pinned Windows host"
+
+  launch=$(grep '^literal:cmd /c ' "$TMUX_TYPED" | tail -n 1)
+  launch=${launch#literal:}
+  [ -n "$launch" ] || fail "no cmd /c launch was typed"$'\n'"$(cat "$TMUX_TYPED")"
+  pre=$(grep -B1 -F "literal:$launch" "$TMUX_TYPED" | head -n 1)
+  [ "$pre" = "line:export MSYS_NO_PATHCONV=1" ] \
+    || fail "the launch must be preceded by the bash path-conversion opt-out line (got: $pre)"
+  pre=${pre#line:}
+
+  fake="$CASE_DIR/fake-claude"
+  mkdir -p "$fake"
+  printf '@echo off\r\necho FAKE-CLAUDE args=[%%*] pathconv=[%%MSYS_NO_PATHCONV%%] suggest=[%%CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION%%] gotmp=[%%GOTMPDIR%%]\r\n' \
+    > "$fake/claude.bat"
+
+  bash_out=$(cd "$CASE_DIR" && PATH="$fake:$PATH" bash -c "$pre"$'\n'"$launch" </dev/null 2>&1)
+  assert_contains "$bash_out" "FAKE-CLAUDE args=[--dangerously-skip-permissions]" \
+    "a Git Bash pane must start claude from the typed launch (an interactive cmd prompt means /c was path-converted)"
+  assert_contains "$bash_out" "pathconv=[]" "the launch must clear MSYS_NO_PATHCONV before claude starts"
+  assert_contains "$bash_out" "suggest=[false]" "the launch must carry the ghost-text env in a bash pane"
+  assert_contains "$bash_out" "gotmp=[C:/" "the launch must carry a native GOTMPDIR in a bash pane"
+
+  cmd_out=$(cd "$CASE_DIR" && printf '%s\r\n' "$pre" "$launch" exit | PATH="$fake:$PATH" cmd 2>&1)
+  assert_contains "$cmd_out" "FAKE-CLAUDE args=[--dangerously-skip-permissions]" \
+    "a cmd.exe pane must start claude from the typed launch"
+  assert_contains "$cmd_out" "pathconv=[]" "a cmd.exe pane must not leave MSYS_NO_PATHCONV set for claude"
+  assert_contains "$cmd_out" "suggest=[false]" "the launch must carry the ghost-text env in a cmd.exe pane"
+  pass "Windows launch starts claude from both Git Bash and cmd.exe pane shells"
 }
 
 test_posix_launch_is_unchanged() {
@@ -203,6 +271,7 @@ test_windows_raw_launch_command_wins_verbatim() {
 }
 
 test_windows_launch_is_cmd_compatible
+test_windows_launch_runs_claude_from_bash_and_cmd_panes
 test_posix_launch_is_unchanged
 test_windows_launch_model_effort_flags_are_raw
 test_windows_raw_launch_command_wins_verbatim

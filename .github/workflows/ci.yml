@@ -107,10 +107,11 @@ jobs:
   tests-portable-serial:
     name: Behavior portable serial
     runs-on: ubuntu-latest
-    # Measured serial remainder is ~13 min wall without Herdr. Cap is a hang
-    # tripwire above observed p99 script cost and suite wall, not the expected
-    # healthy end (interim 25m full-suite slack reduced after sharding).
-    timeout-minutes: 20
+    # Measured serial remainder is ~19 min wall without Herdr on healthy runs
+    # (main and PR runs, 2026-07/2026-12), and ordinary runner variance pushed a
+    # healthy run past a 20m cap. Cap is a hang tripwire with margin above that
+    # observed suite wall, not the expected healthy end of the lane.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -306,7 +307,11 @@ jobs:
 
   macos-stock-bash:
     name: Stock macOS Bash snapshot compatibility
-    runs-on: macos-latest
+    # Only stock /bin/bash 3.2.57 and jq matter here, not the CPU. The hosted
+    # arm64 macOS pool (macos-latest) repeatedly cancelled this job unstarted
+    # ("not acquired by Runner ... capacity constraints"; 2026-12), so use the
+    # separate x86_64 pool. Move back to an arm64 label if the Intel image retires.
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -352,10 +357,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Symlinks must stay intact
+      - name: Compatibility pointers must stay intact
         run: |
           set -eu
-          [ "$(readlink CLAUDE.md)" = "AGENTS.md" ] || { echo "::error::CLAUDE.md must be a symlink to AGENTS.md"; exit 1; }
+          [ ! -L CLAUDE.md ] || { echo "::error::CLAUDE.md must be a real @AGENTS.md pointer file, not a symlink"; exit 1; }
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          printf '%s\n' \
+            '<!-- Points Claude at AGENTS.md via import; edit AGENTS.md, not this file. -->' \
+            '@AGENTS.md' >"$tmp"
+          cmp -s CLAUDE.md "$tmp" || { echo "::error::CLAUDE.md must be the canonical @AGENTS.md pointer"; exit 1; }
           [ "$(readlink .claude/skills)" = "../.agents/skills" ] || { echo "::error::.claude/skills must be a symlink to ../.agents/skills"; exit 1; }
       - name: Personal fleet paths must not be tracked
         run: |

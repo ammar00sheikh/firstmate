@@ -50,6 +50,49 @@
 # below. Re-sourcing is a cheap idempotent redefinition, so this file needs no
 # include guard (matching bin/fm-tmux-lib.sh).
 
+# UNICODE WHITESPACE (ported from upstream firstmate, issue #1988): real
+# claude 2.x draws its EMPTY composer as `❯` followed by U+00A0 NO-BREAK
+# SPACE (seen again live 2026-12-14 in a herdr pane on Windows). POSIX
+# `[[:space:]]` matches U+00A0 only under some locales, so the same idle pane
+# read `empty` under a UTF-8 shell and `pending` under C/POSIX - the locale
+# Git Bash runs with when LANG/LC_* are unset, and that a daemon or launchd
+# context can run with anywhere. fm_composer_normalize_trim_var maps every
+# non-ASCII White_Space=Yes code point onto an ASCII space, byte-exactly,
+# before any trim, so the verdict cannot depend on the ambient locale.
+#
+# The code points, as UTF-8 octal escapes so none is an invisible literal:
+#   U+0085 NEXT LINE                  U+00A0 NO-BREAK SPACE
+#   U+1680 OGHAM SPACE MARK           U+2000..U+200A EN QUAD..HAIR SPACE
+#   U+2028 LINE SEPARATOR             U+2029 PARAGRAPH SEPARATOR
+#   U+202F NARROW NO-BREAK SPACE      U+205F MEDIUM MATHEMATICAL SPACE
+#   U+3000 IDEOGRAPHIC SPACE
+# U+200B ZERO WIDTH SPACE is deliberately absent (White_Space=No).
+FM_COMPOSER_UNICODE_SPACES=()
+for _fm_composer_space_octal in \
+  '\0302\0205' '\0302\0240' '\0341\0232\0200' \
+  '\0342\0200\0200' '\0342\0200\0201' '\0342\0200\0202' '\0342\0200\0203' \
+  '\0342\0200\0204' '\0342\0200\0205' '\0342\0200\0206' '\0342\0200\0207' \
+  '\0342\0200\0210' '\0342\0200\0211' '\0342\0200\0212' \
+  '\0342\0200\0250' '\0342\0200\0251' '\0342\0200\0257' \
+  '\0342\0201\0237' '\0343\0200\0200'; do
+  printf -v _fm_composer_space_utf8 '%b' "$_fm_composer_space_octal"
+  FM_COMPOSER_UNICODE_SPACES+=("$_fm_composer_space_utf8")
+done
+unset -v _fm_composer_space_octal _fm_composer_space_utf8
+
+# fm_composer_normalize_trim_var: map Unicode whitespace onto ASCII space, then
+# strip leading and trailing whitespace, in place through the named variable.
+# Substitution, never deletion, so "foo<NBSP>bar" keeps its separation.
+fm_composer_normalize_trim_var() {  # <varname>
+  local __fmnt_name=$1 __fmnt_text=${!1} __fmnt_space
+  for __fmnt_space in "${FM_COMPOSER_UNICODE_SPACES[@]}"; do
+    __fmnt_text=${__fmnt_text//"$__fmnt_space"/ }
+  done
+  __fmnt_text="${__fmnt_text#"${__fmnt_text%%[![:space:]]*}"}"
+  __fmnt_text="${__fmnt_text%"${__fmnt_text##*[![:space:]]}"}"
+  printf -v "$__fmnt_name" '%s' "$__fmnt_text"
+}
+
 # fm_composer_strip_ansi: drop every CSI escape sequence, leaving plain text.
 # Used for STRUCTURAL row/shape detection, where ghost text must be KEPT so the
 # composer box border or bare prompt glyph is still visible; content extraction
@@ -183,6 +226,8 @@ fm_composer_idle_matches() {
 fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [plain_content]
   local bordered=$1 content=$2 idle_re=${3:-} idle_case=${4:-sensitive} plain_content
   plain_content=${5:-$content}
+  fm_composer_normalize_trim_var content
+  fm_composer_normalize_trim_var plain_content
   if [ "$bordered" != 1 ] && [ -z "$content" ] && [ -n "$plain_content" ]; then
     case "$plain_content" in
       '❯'|'›') printf 'empty'; return 0 ;;
@@ -206,13 +251,19 @@ fm_composer_classify_content() {  # <bordered> <content> [idle_re] [idle_case] [
   if fm_composer_idle_matches "$content" "$idle_re" "$idle_case"; then
     printf 'empty'; return 0
   fi
-  # Strip a leading prompt glyph, then re-judge the remainder.
+  # Strip a leading prompt glyph, then re-judge the remainder. The multibyte
+  # agent glyphs are removed as literal byte sequences, never with `?`: `?`
+  # matches one CHARACTER under a UTF-8 locale but one BYTE under C/POSIX - the
+  # locale Git Bash runs with when LANG/LC_* are unset - where `${content#??}`
+  # left two bytes of `❯` behind and an idle "❯ Type a message..." read as
+  # pending. The trim below removes the separating space. (Upstream firstmate
+  # made its glyph strips byte-exact for the same reason.)
   case "$content" in
-    '❯ '*|'› '*|'> '*|'$ '*|'% '*|'# '*) content=${content#??} ;;
-    '❯'*|'›'*|'>'*|'$'*|'%'*|'#'*) content=${content#?} ;;
+    '❯'*) content=${content#'❯'} ;;
+    '›'*) content=${content#'›'} ;;
+    '>'*|'$'*|'%'*|'#'*) content=${content#?} ;;
   esac
-  content="${content#"${content%%[![:space:]]*}"}"
-  content="${content%"${content##*[![:space:]]}"}"
+  fm_composer_normalize_trim_var content
   [ -n "$content" ] || { printf 'empty'; return 0; }
   # Known idle placeholder (matched again after the leading glyph was stripped,
   # e.g. "❯ Type a message...").
